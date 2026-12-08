@@ -1,0 +1,20 @@
+{
+  "name": {
+    "zh-CN": "CPU 温度独立显示（配合乙机Agent）",
+    "en": "CPU Temperature Standalone Display"
+  },
+  "short": "cpu-temp-report",
+  "description": {
+    "zh-CN": "把 CPU 温度注入主题的独立『系统温度』曲线，并从 GPU 曲线中移除 CPU_Temp。需乙机 Agent 配合上报。",
+    "en": "Inject CPU temperature into the standalone system-temperature chart and hide CPU_Temp from GPU chart."
+  },
+  "author": "custom",
+  "version": "3.0.1",
+  "entry": "script.js",
+  "permissions": {
+    "node": true,
+    "allowHooks": true,
+    "allowRoutes": true,
+    "allowSystemRPC": true
+  }
+}

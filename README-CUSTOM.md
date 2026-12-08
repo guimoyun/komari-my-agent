@@ -2,6 +2,24 @@
 
 本仓库基于 Komari Agent 官方版本（`44b9eaa`）改造，仅增加 **CPU 温度采集** 与 **电量采集** 两个功能，其余与官方保持一致。
 
+## 仓库结构
+
+```
+├── (根目录)          Agent 源码（Go，可 go build 直接编译）
+├── plugin/           面板插件（v3.0.1 zip + script.js + komari-plugin.json）
+│                     装在被监控机之外的 Komari 面板端，负责独立显示温度
+├── theme/            Glassmorphism 主题（原版，无需改动，仅备份）
+├── docs/             改造与部署文档
+│   ├── Agent电量采集-说明.md
+│   ├── Agent改造文档-给其他版本用.md
+│   ├── CPU温度独立显示-插件v3说明.md
+│   └── Komari-CPU温度方案-最终总结.md
+├── README-CUSTOM.md  本文件
+└── build_custom.sh   全平台编译脚本（18 平台）
+```
+
+> 部署分两端：被监控机换本仓库编译出的 Agent；面板端装 `plugin/` 里的插件。二者配合，服务端与主题零改动。
+
 ## 改造目的
 
 官方 Komari 面板有「系统温度」显示位，但 Agent 默认不上报 CPU 温度，也没有电量指标。本改造让 Agent 采集这两项数据，**借道 GPU 温度通道上报**，配合面板插件即可显示，服务端与主题无需任何改动。
