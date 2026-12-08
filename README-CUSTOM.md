@@ -12,6 +12,7 @@
 │                         装 plugin/suite/komari-monitor-suite-v3.0.0.zip
 ├── theme/            Glassmorphism 主题（原版，无需改动，仅备份）
 ├── docs/             改造与部署文档
+│   ├── 快速上手-人话版.md     ★ 新手从这里开始：照着做就行的部署指南
 │   ├── Agent电量采集-说明.md
 │   ├── Agent改造文档-给其他版本用.md
 │   ├── CPU温度独立显示-插件v3说明.md
@@ -82,12 +83,12 @@ bash build_custom.sh
 
 ## 配合的面板插件
 
-本 Agent 只负责采集上报，显示由面板插件完成：
+本 Agent 只负责采集上报，显示由面板插件完成。本仓库 `plugin/suite/` 已内置**合并版插件** `komari-monitor-suite-v3.0.0.zip`，直接装它即可（五合一：CPU 型号/分级标签/跑分链接/电量徽章/温度曲线），无需另找：
 
 - **CPU 温度**：插件注入独立 `temperature` 指标 → 主题「系统温度」卡片 + 曲线
 - **电量**：插件读取 `device_name=Battery` 的最后一个点显示数值（离线归 0）
 
-插件不在本仓库内，需单独安装。
+> 新手请直接看 `docs/快速上手-人话版.md`，从换 Agent 到装插件一步步照着做即可；技术细节看 `plugin/suite/说明.md`。
 
 ## 说明
 
