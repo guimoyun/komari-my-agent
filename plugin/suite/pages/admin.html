@@ -1,0 +1,644 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CPU 型号与跑分链接管理</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif; padding: 14px; max-width: 100%; overflow-x: hidden; }
+  .wrap { width: 100%; max-width: 1080px; margin: 0 auto; min-width: 0; }
+  .grid { display: grid; grid-template-columns: minmax(180px, 300px) minmax(0, 1fr); gap: 14px; }
+  .card { border: 1px solid rgba(128,128,128,.35); border-radius: 10px; padding: 14px; margin-bottom: 14px; min-width: 0; }
+  h2 { margin: 0 0 10px; font-size: 16px; }
+  h3 { margin: 18px 0 8px; font-size: 14px; }
+  .hint { color: #888; font-size: 12px; margin: 0 0 12px; line-height: 1.5; }
+  input[type=text] { width: 100%; padding: 8px 10px; border: 1px solid rgba(128,128,128,.45); border-radius: 8px; background: transparent; color: inherit; font: inherit; min-width: 0; }
+  #search { margin-bottom: 10px; }
+  .list { max-height: 54vh; overflow-y: auto; overflow-x: hidden; border: 1px solid rgba(128,128,128,.25); border-radius: 8px; min-width: 0; }
+  .item { padding: 9px 11px; border-bottom: 1px solid rgba(128,128,128,.18); cursor: pointer; display: flex; gap: 8px; align-items: center; min-width: 0; }
+  .item:last-child { border-bottom: 0; }
+  .item:hover { background: rgba(128,128,128,.10); }
+  .item.active { background: rgba(59,130,246,.16); }
+  .item .mid { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .item .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .cp { color: #888; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .tag { flex: 0 0 auto; }
+  .tag { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(59,130,246,.25); color: #2f6fd0; white-space: nowrap; }
+  .empty { color: #888; padding: 24px; text-align: center; }
+  .row { margin-bottom: 12px; min-width: 0; }
+  .row label { display: block; font-size: 12px; color: #888; margin-bottom: 4px; }
+  .val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; overflow-wrap: anywhere; }
+  .btns { display: flex; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+  button { padding: 8px 16px; border: 1px solid rgba(128,128,128,.45); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; font: inherit; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button.sm { padding: 4px 10px; font-size: 12px; }
+  button.danger { color: #dc2626; border-color: rgba(220,38,38,.5); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .msg { margin-top: 8px; font-size: 13px; min-height: 20px; overflow-wrap: anywhere; }
+  .msg.ok { color: #16a34a; }
+  .msg.err { color: #dc2626; }
+  .pre { font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-all; overflow-wrap: anywhere; background: rgba(128,128,128,.1); padding: 8px; border-radius: 6px; }
+  .tbl-wrap { overflow-x: auto; min-width: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(128,128,128,.2); vertical-align: middle; }
+  th { color: #888; font-size: 12px; font-weight: 500; }
+  td input[type=text] { padding: 5px 8px; font-size: 13px; }
+  select { padding: 6px 8px; border: 1px solid rgba(128,128,128,.45); border-radius: 8px; background: transparent; color: inherit; font: inherit; max-width: 100%; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid rgba(128,128,128,.25); overflow-x: auto; }
+  .tab { padding: 8px 14px; cursor: pointer; border-bottom: 2px solid transparent; font-size: 14px; white-space: nowrap; }
+  .tab.active { border-bottom-color: #2563eb; color: #2563eb; font-weight: 600; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  code { font-family: ui-monospace, monospace; background: rgba(128,128,128,.12); padding: 1px 5px; border-radius: 4px; font-size: 12px; overflow-wrap: anywhere; }
+  .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="card">
+    <h2>CPU 型号 / 跑分链接管理</h2>
+    <div class="tabs">
+      <div class="tab active" data-tab="model">CPU 型号</div>
+      <div class="tab" data-tab="bench">跑分链接设置</div>
+      <div class="tab" data-tab="battery">电量显示</div>
+    </div>
+
+    <!-- ============ 面板一：CPU 型号 ============ -->
+    <div class="pane active" id="pane-model">
+      <div class="grid">
+        <div>
+          <p class="hint">点选一台服务器，在右侧指定它的型号、分级与标签</p>
+          <input type="text" id="search" placeholder="搜索名称 / UUID / 型号">
+          <div class="list" id="list"><div class="empty">加载中…</div></div>
+        </div>
+        <div id="editorCard">
+          <div id="empty" class="empty">← 请先从左侧选择服务器</div>
+          <div id="editor" style="display:none">
+            <div class="row">
+              <label>服务器名称</label>
+              <div class="val" id="fName"></div>
+            </div>
+            <div class="row">
+              <label>UUID</label>
+              <div class="val" id="fUuid"></div>
+            </div>
+            <div class="row">
+              <label>当前上报型号</label>
+              <div class="pre" id="fCurrent"></div>
+            </div>
+            <div class="row">
+              <label>自定义 CPU 型号（留空则恢复原始上报值）</label>
+              <input type="text" id="fModel" placeholder="例如：ARM Cortex-A53 6 Core 1896 MHz">
+            </div>
+            <div class="two-col">
+              <div class="row">
+                <label>跑分分级（手动指定，覆盖主题判定）</label>
+                <select id="fTier" style="width:100%"></select>
+              </div>
+              <div class="row">
+                <label>标签（手动指定，覆盖主题判定）</label>
+                <select id="fLabel" style="width:100%"></select>
+              </div>
+            </div>
+            <div class="btns">
+              <button class="primary" id="btnSave">保存全部</button>
+              <button id="btnRestore">恢复默认</button>
+            </div>
+            <div class="msg" id="msg"></div>
+            <p class="hint">分级可选 S/A/B/C/D/?，标签按主题内置项（旗舰、低功耗、ARM 级等）。留「自动」则沿用主题判定。保存后刷新前台生效。</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 面板二：跑分链接设置 ============ -->
+    <div class="pane" id="pane-bench">
+      <p class="hint">主题默认把跑分徽章指向 PassMark。这里可换成任意有收录的网站，支持按型号自动选站、按服务器固定。保存后刷新前台页面生效。</p>
+
+      <h3>全局</h3>
+      <div class="two-col">
+        <div class="row">
+          <label>默认跑分网站</label>
+          <select id="bDefault" style="width:100%"></select>
+        </div>
+        <div class="row">
+          <label>&nbsp;</label>
+          <label class="switch"><input type="checkbox" id="bAuto"> 按 CPU 型号关键词自动选站（优先于默认）</label>
+        </div>
+      </div>
+
+      <h3>网站 URL 模板</h3>
+      <p class="hint">用 <code>{cpu}</code> 作型号占位符。bmcx / sbc.compare 无通用搜索参数，保留首页地址即可，点开后站内查找。</p>
+      <div class="tbl-wrap">
+        <table id="sitesTable">
+          <thead><tr><th style="width:120px">网站</th><th>URL 模板</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label>自定义模板（网站选「自定义」时使用）</label>
+        <input type="text" id="bCustom" placeholder="https://example.com/search?q={cpu}">
+      </div>
+
+      <h3>自动选站规则</h3>
+      <p class="hint">从上到下匹配，命中第一条即停。大小写不敏感，匹配归一化后的型号。</p>
+      <div class="tbl-wrap">
+        <table id="rulesTable">
+          <thead><tr><th>型号关键词 / 正则</th><th style="width:120px">使用网站</th><th style="width:44px"></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="btns" style="margin-top:8px"><button class="sm" id="btnAddRule">+ 添加规则</button></div>
+
+      <h3>按服务器指定跑分网站（最高优先级）</h3>
+      <div class="tbl-wrap">
+        <table id="serverTable">
+          <thead><tr><th>服务器</th><th style="width:140px">跑分网站</th><th style="width:44px"></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="btns" style="margin-top:8px"><button class="sm" id="btnAddServer">+ 添加服务器</button></div>
+
+      <div class="btns" style="margin-top:18px">
+        <button class="primary" id="btnSaveBench">保存跑分配置</button>
+        <button id="btnResetBench">恢复推荐默认</button>
+      </div>
+      <div class="msg" id="benchMsg"></div>
+    </div>
+
+    <!-- ============ 面板三：电量显示 ============ -->
+    <div class="pane" id="pane-battery">
+      <p class="hint">komari 不上报电量。在设备上跑一个定时脚本，把电量 POST 到下方接口，前台「硬件信息 → GPU」旁即可实时显示。设备状态每 15 秒自动刷新；超过 3 分钟未上报视为离线。</p>
+
+      <div class="row" style="margin-bottom:12px">
+        <label>上报密钥（可选，留空则不校验；设置后设备脚本需带 token）</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="battToken" placeholder="留空 = 不校验" style="flex:1">
+          <button class="sm" id="btnSaveToken">保存密钥</button>
+        </div>
+        <span class="hint" style="display:block;margin-top:4px">设置密钥可防止他人伪造电量数据。修改后同步更新设备脚本里的 TOKEN。</span>
+      </div>
+
+      <div class="row" style="margin-bottom:12px">
+        <label>上报接口（POST，设备脚本调用这个地址）</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="battEndpoint" readonly style="flex:1;font-family:ui-monospace,monospace;font-size:12px" onclick="this.select()">
+          <button class="sm" id="btnCopyEndpoint">复制</button>
+        </div>
+        <span class="hint" style="display:block;margin-top:4px">请求体：<code>{"uuid":"设备UUID","level":68,"charging":false,"token":"可选密钥"}</code></span>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong style="font-size:13px">设备电量状态</strong>
+        <button class="sm" id="btnRefreshBatt">立即刷新</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="batt-table" id="battTable" style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead><tr style="text-align:left;border-bottom:1px solid rgba(128,128,128,.25)">
+            <th style="padding:6px 8px">服务器</th>
+            <th style="padding:6px 8px">UUID</th>
+            <th style="padding:6px 8px">电量</th>
+            <th style="padding:6px 8px">在线状态</th>
+            <th style="padding:6px 8px">更新时间</th>
+            <th style="padding:6px 8px">操作</th>
+          </tr></thead>
+          <tbody id="battBody"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+
+      <div style="margin-top:20px;border-top:1px solid rgba(128,128,128,.2);padding-top:16px">
+        <strong style="font-size:13px">生成设备上报脚本</strong>
+        <p class="hint">从上方设备列表点「生成脚本」，复制内容到对应 Android 设备的 Termux 中执行一次，即每分钟自动上报。</p>
+        <div class="row">
+          <label>目标服务器（UUID）</label>
+          <select id="battScriptUuid" style="width:100%"></select>
+        </div>
+        <div class="row">
+          <label>获取电量方式</label>
+          <select id="battScriptMode" style="width:100%">
+            <option value="dumpsys">dumpsys battery（推荐，Termux 无需 root）</option>
+            <option value="sysfs">/sys/class/power_supply（部分设备需 root）</option>
+          </select>
+        </div>
+        <div class="btns" style="margin-top:8px"><button class="sm" id="btnGenScript">生成脚本</button></div>
+        <div class="row" style="margin-top:10px">
+          <label>脚本内容（点文本框全选复制）</label>
+          <textarea id="battScript" readonly rows="12" style="width:100%;font-family:ui-monospace,monospace;font-size:12px;resize:vertical" onclick="this.select()"></textarea>
+        </div>
+      </div>
+      <div class="msg" id="battMsg"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var API_NODES = "/api/cpu-model/nodes";
+  var API_MAP = "/api/cpu-model/map";
+  var API_BENCH = "/api/cpu-model/bench-config";
+  var API_RATING = "/api/cpu-model/rating";
+  var API_BATT_ADMIN = "/api/cpu-model/battery-admin";
+  var BATT_TOKEN = "";
+
+  var SITE_LABELS = {
+    passmark: "PassMark",
+    geekbench: "Geekbench",
+    cpumonkey: "CPU-Monkey",
+    notebookcheck: "Notebookcheck",
+    bmcx: "CPU天梯图(bmcx)",
+    sbc: "sbc.compare",
+    custom: "自定义模板"
+  };
+  var RECOMMENDED_SITES = {
+    passmark: "https://www.cpubenchmark.net/cpu_lookup.php?cpu={cpu}",
+    geekbench: "https://browser.geekbench.com/v6/cpu/search?q={cpu}",
+    cpumonkey: "https://www.cpu-monkey.com/en/search?q={cpu}",
+    notebookcheck: "https://www.notebookcheck.net/index.php?id=95&type=988&search={cpu}",
+    bmcx: "https://cpu.bmcx.com/",
+    sbc: "https://sbc.compare/"
+  };
+  var DEFAULT_RULES = [
+    { pattern: "cortex-a|aarch64|armv8|armv9|apple m[1-9]|snapdragon|kirin|exynos|dimensity|neoverse|graviton|ampere|kunpeng|phytium|thunderx|cortex-x|mountain", site: "geekbench" },
+    { pattern: "xeon|epyc|core i|core ultra|ryzen|celeron|pentium|atom|threadripper|opteron|amd fx|core 2", site: "passmark" }
+  ];
+  // 主题内置的分级与标签（与 cpuBenchmark.ts 的 CPU_TIER_DETAILS / contextualizeRating 对应）
+  var TIERS = [
+    ["", "自动（按主题判定）"], ["S", "S · 顶级"], ["A", "A · 高性能"], ["B", "B · 主流"],
+    ["C", "C · 较旧平台"], ["D", "D · 入门/老旧"], ["?", "? · 未收录"]
+  ];
+  var LABELS = [
+    "", "顶级", "高性能", "主流", "较旧平台", "入门/老旧", "未收录", "通用",
+    "旗舰服务器级", "高端服务器级", "中端服务器级", "入门服务器级", "老旧服务器级",
+    "旗舰消费级", "高端消费级", "中端消费级", "入门消费级", "老旧消费级",
+    "旗舰云计算级", "高端云计算级", "云原生 ARM 级", "入门 ARM 级", "老旧 ARM 级",
+    "入门低功耗级", "虚拟化通用"
+  ];
+
+  var nodes = [], map = {}, bench = null, rating = {}, selected = null;
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function setMsg(id, text, kind) {
+    var el = $(id); el.textContent = text || ""; el.className = "msg" + (kind ? " " + kind : "");
+  }
+  function api(url, opts) {
+    return fetch(url, opts).then(function (r) {
+      return r.text().then(function (txt) {
+        var j;
+        try { j = JSON.parse(txt); }
+        catch (e) {
+          var head = (txt || "").replace(/\s+/g, " ").slice(0, 120);
+          throw new Error("服务端返回非 JSON（HTTP " + r.status + "）：" + head);
+        }
+        if (!r.ok) throw new Error(j && j.error ? j.error : ("HTTP " + r.status));
+        return j;
+      });
+    });
+  }
+  function opts(list, value) {
+    var h = "";
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i], v, t;
+      if (Array.isArray(item)) { v = item[0]; t = item[1]; }
+      else { v = item; t = (item === "" ? "自动（按主题判定）" : item); }
+      h += '<option value="' + esc(v) + '"' + (v === String(value || "") ? " selected" : "") + '>' + esc(t) + '</option>';
+    }
+    return h;
+  }
+
+  /* ---------- 标签切换 ---------- */
+  var tabs = document.querySelectorAll(".tab");
+  for (var t = 0; t < tabs.length; t++) {
+    tabs[t].addEventListener("click", function () {
+      var target = this.getAttribute("data-tab");
+      for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle("active", tabs[i] === this);
+      document.querySelectorAll(".pane").forEach(function (p) { p.classList.remove("active"); });
+      $("pane-" + target).classList.add("active");
+    });
+  }
+
+  /* ---------- 面板一：CPU 型号 ---------- */
+  function renderList() {
+    var q = ($("search").value || "").trim().toLowerCase();
+    var list = nodes.filter(function (n) {
+      return !q || (n.name + " " + n.uuid + " " + n.cpu_name).toLowerCase().indexOf(q) >= 0;
+    });
+    var html = "";
+    if (!list.length) html = '<div class="empty">无匹配服务器</div>';
+    for (var i = 0; i < list.length; i++) {
+      var n = list[i];
+      var cls = "item" + (selected === n.uuid ? " active" : "");
+      var override = map[n.uuid];
+      var r = rating[n.uuid];
+      var shown = override || n.cpu_name || "-";
+      var tags = "";
+      if (override) tags += '<span class="tag">型号</span>';
+      if (r && (r.tier || r.label)) tags += '<span class="tag" style="background:rgba(16,185,129,.25);color:#0f766e">分级</span>';
+      html += '<div class="' + cls + '" data-uuid="' + esc(n.uuid) + '">' +
+        '<div class="mid"><span class="nm">' + esc(n.name || n.uuid) + '</span>' +
+        '<span class="cp" title="' + esc(shown) + '">' + esc(shown) + '</span></div>' +
+        tags + '</div>';
+    }
+    $("list").innerHTML = html;
+    var items = $("list").querySelectorAll(".item");
+    for (var j = 0; j < items.length; j++) {
+      items[j].addEventListener("click", function () { select(this.getAttribute("data-uuid")); });
+    }
+  }
+  function select(uuid) {
+    selected = uuid;
+    var n = null;
+    for (var i = 0; i < nodes.length; i++) if (nodes[i].uuid === uuid) { n = nodes[i]; break; }
+    if (!n) return;
+    $("empty").style.display = "none";
+    $("editor").style.display = "block";
+    $("fName").textContent = n.name || "-";
+    $("fUuid").textContent = n.uuid;
+    $("fCurrent").textContent = n.cpu_name || "-";
+    $("fModel").value = map[uuid] || "";
+    var r = rating[uuid] || {};
+    $("fTier").innerHTML = opts(TIERS, r.tier || "");
+    $("fLabel").innerHTML = opts(LABELS, r.label || "");
+    setMsg("msg", "");
+    renderList();
+  }
+  $("search").addEventListener("input", renderList);
+  $("btnSave").addEventListener("click", function () {
+    if (!selected) return;
+    var model = $("fModel").value.trim();
+    var tier = $("fTier").value;
+    var label = $("fLabel").value;
+    setMsg("msg", "保存中…");
+    Promise.all([
+      api(API_MAP, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uuid: selected, cpu_name: model }) }),
+      api(API_RATING, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ uuid: selected, tier: tier, label: label }) })
+    ]).then(function () {
+      setMsg("msg", "已保存，刷新前台页面即可生效。", "ok");
+      return refreshAll();
+    }).catch(function (e) { setMsg("msg", "保存失败：" + e.message, "err"); });
+  });
+  $("btnRestore").addEventListener("click", function () {
+    if (!selected) return;
+    $("fModel").value = "";
+    $("fTier").value = "";
+    $("fLabel").value = "";
+    setMsg("msg", "已重置输入（型号/分级/标签均为默认），点“保存全部”生效。");
+  });
+
+  /* ---------- 面板二：跑分链接 ---------- */
+  function siteOptions(sel, value) {
+    var h = "";
+    for (var k in SITE_LABELS) {
+      if (!Object.prototype.hasOwnProperty.call(SITE_LABELS, k)) continue;
+      h += '<option value="' + k + '"' + (k === value ? " selected" : "") + '>' + SITE_LABELS[k] + '</option>';
+    }
+    sel.innerHTML = h;
+  }
+  function renderBench() {
+    if (!bench) return;
+    var dsel = $("bDefault");
+    siteOptions(dsel, bench.defaultSite);
+    $("bAuto").checked = !!bench.autoMode;
+    $("bCustom").value = bench.customTemplate || "";
+
+    var srows = "";
+    for (var k in SITE_LABELS) {
+      if (!Object.prototype.hasOwnProperty.call(SITE_LABELS, k) || k === "custom") continue;
+      srows += '<tr><td>' + SITE_LABELS[k] + '</td><td><input type="text" data-site="' + k + '" value="' + esc((bench.sites && bench.sites[k]) || "") + '"></td></tr>';
+    }
+    $("sitesTable").querySelector("tbody").innerHTML = srows;
+
+    var rrows = "";
+    var rules = bench.autoRules || [];
+    for (var i = 0; i < rules.length; i++) rrows += ruleRow(rules[i]);
+    $("rulesTable").querySelector("tbody").innerHTML = rrows;
+
+    var erows = "";
+    var byServer = bench.byServer || {};
+    for (var uuid in byServer) {
+      if (!Object.prototype.hasOwnProperty.call(byServer, uuid)) continue;
+      erows += serverRow(uuid, byServer[uuid]);
+    }
+    $("serverTable").querySelector("tbody").innerHTML = erows;
+    bindRowDeletes();
+  }
+  function ruleRow(rule) {
+    rule = rule || { pattern: "", site: "passmark" };
+    var optsHtml = "";
+    for (var k in SITE_LABELS) {
+      if (!Object.prototype.hasOwnProperty.call(SITE_LABELS, k)) continue;
+      optsHtml += '<option value="' + k + '"' + (k === rule.site ? " selected" : "") + '>' + SITE_LABELS[k] + '</option>';
+    }
+    return '<tr><td><input type="text" class="r-pat" value="' + esc(rule.pattern) + '" placeholder="关键词或正则"></td>' +
+      '<td><select class="r-site">' + optsHtml + '</select></td>' +
+      '<td><button class="sm danger r-del" title="删除">×</button></td></tr>';
+  }
+  function serverRow(uuid, site) {
+    var name = uuid;
+    for (var i = 0; i < nodes.length; i++) if (nodes[i].uuid === uuid) { name = nodes[i].name || uuid; break; }
+    var optsHtml = "";
+    for (var k in SITE_LABELS) {
+      if (!Object.prototype.hasOwnProperty.call(SITE_LABELS, k)) continue;
+      optsHtml += '<option value="' + k + '"' + (k === site ? " selected" : "") + '>' + SITE_LABELS[k] + '</option>';
+    }
+    var nodeOpts = "";
+    for (var j = 0; j < nodes.length; j++) {
+      nodeOpts += '<option value="' + esc(nodes[j].uuid) + '"' + (nodes[j].uuid === uuid ? " selected" : "") + '>' + esc(nodes[j].name || nodes[j].uuid) + '</option>';
+    }
+    return '<tr data-uuid="' + esc(uuid) + '"><td><select class="s-node">' + nodeOpts + '</select></td>' +
+      '<td><select class="s-site">' + optsHtml + '</select></td>' +
+      '<td><button class="sm danger s-del" title="删除">×</button></td></tr>';
+  }
+  function bindRowDeletes() {
+    document.querySelectorAll(".r-del").forEach(function (b) { b.onclick = function () { b.closest("tr").remove(); }; });
+    document.querySelectorAll(".s-del").forEach(function (b) { b.onclick = function () { b.closest("tr").remove(); }; });
+  }
+  $("btnAddRule").addEventListener("click", function () {
+    $("rulesTable").querySelector("tbody").insertAdjacentHTML("beforeend", ruleRow({ pattern: "", site: "passmark" }));
+    bindRowDeletes();
+  });
+  $("btnAddServer").addEventListener("click", function () {
+    var first = nodes.length ? nodes[0].uuid : "";
+    if (!first) { setMsg("benchMsg", "没有可用服务器", "err"); return; }
+    $("serverTable").querySelector("tbody").insertAdjacentHTML("beforeend", serverRow(first, "passmark"));
+    bindRowDeletes();
+  });
+  $("btnResetBench").addEventListener("click", function () {
+    bench = {
+      defaultSite: "passmark", autoMode: true,
+      sites: JSON.parse(JSON.stringify(RECOMMENDED_SITES)),
+      customTemplate: "", autoRules: JSON.parse(JSON.stringify(DEFAULT_RULES)), byServer: {}
+    };
+    renderBench();
+    setMsg("benchMsg", "已载入推荐默认，点“保存跑分配置”生效。");
+  });
+  $("btnSaveBench").addEventListener("click", function () {
+    var cfg = {
+      defaultSite: $("bDefault").value, autoMode: $("bAuto").checked,
+      sites: {}, customTemplate: $("bCustom").value.trim(), autoRules: [], byServer: {}
+    };
+    document.querySelectorAll("#sitesTable tbody tr").forEach(function (tr) {
+      var inp = tr.querySelector("input[data-site]");
+      if (inp) cfg.sites[inp.getAttribute("data-site")] = inp.value.trim();
+    });
+    document.querySelectorAll("#rulesTable tbody tr").forEach(function (tr) {
+      var pat = tr.querySelector(".r-pat"), site = tr.querySelector(".r-site");
+      if (pat && pat.value.trim()) cfg.autoRules.push({ pattern: pat.value.trim(), site: site.value });
+    });
+    document.querySelectorAll("#serverTable tbody tr").forEach(function (tr) {
+      var node = tr.querySelector(".s-node"), site = tr.querySelector(".s-site");
+      if (node) cfg.byServer[node.value] = site.value;
+    });
+    setMsg("benchMsg", "保存中…");
+    api(API_BENCH, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ config: cfg }) })
+      .then(function (j) { bench = j.config; renderBench(); setMsg("benchMsg", "已保存，刷新前台页面生效。", "ok"); })
+      .catch(function (e) { setMsg("benchMsg", "保存失败：" + e.message, "err"); });
+  });
+
+  /* ---------- 面板三：电量显示 ---------- */
+  var battData = {};
+  function battColor(level, charging) {
+    if (charging) return "#22c55e";
+    if (level <= 15) return "#ef4444";
+    if (level <= 35) return "#f59e0b";
+    return "#22c55e";
+  }
+  function renderBatt() {
+    var body = $("battBody");
+    if (!nodes.length) { body.innerHTML = '<tr><td colspan="6" class="empty">无服务器</td></tr>'; return; }
+    var h = "";
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      var b = battData[n.uuid];
+      var lvl = b && typeof b.level === "number" ? b.level : null;
+      var charging = b && !!b.charging;
+      var color = lvl == null ? "#888" : battColor(lvl, charging);
+      var bar = lvl == null ? "" :
+        '<div style="height:5px;border-radius:9999px;background:rgba(148,163,184,.2);width:80px;overflow:hidden;display:inline-block;vertical-align:middle;margin-left:6px">' +
+          '<div style="height:100%;background:' + color + ';width:' + lvl + '%"></div></div>';
+      var lvlText = lvl == null ? '<span style="color:#888">未上报</span>' :
+        '<span style="color:' + color + ';font-weight:600">' + lvl + '%</span>' + bar;
+      // 在线判定：3 分钟内有上报 = 在线
+      var online = !!(b && b.ts && (battNow - b.ts) <= 180000);
+      var chargeTxt = charging ? " · 充电中" : "";
+      var status = (lvl == null) ? '<span style="color:#888">未上报</span>' :
+        (online ? '<span style="color:#22c55e">● 在线</span>' : '<span style="color:#ef4444">● 离线</span>') + chargeTxt;
+      var upd = b && b.updatedText ? esc(b.updatedText) : (b && b.ts ? new Date(b.ts).toLocaleString() : "-");
+      h += "<tr style=\"border-bottom:1px solid rgba(128,128,128,.15)\">" +
+        "<td style=\"padding:6px 8px\">" + esc(n.name) + "</td>" +
+        "<td style=\"padding:6px 8px;font-family:ui-monospace,monospace;font-size:11px;overflow-wrap:anywhere;max-width:180px\">" + esc(n.uuid) + "</td>" +
+        "<td style=\"padding:6px 8px\">" + lvlText + "</td>" +
+        "<td style=\"padding:6px 8px\">" + status + "</td>" +
+        "<td style=\"padding:6px 8px;white-space:nowrap\">" + upd + "</td>" +
+        "<td style=\"padding:6px 8px\"><button class=\"sm batt-gen\" data-uuid=\"" + esc(n.uuid) + "\">生成脚本</button> " +
+          (lvl == null ? "" : '<button class="sm batt-clear" data-uuid="' + esc(n.uuid) + '">清除</button>') +
+        "</td></tr>";
+    }
+    body.innerHTML = h;
+    // 绑定生成脚本按钮
+    body.querySelectorAll(".batt-gen").forEach(function (btn) {
+      btn.addEventListener("click", function () { genScript(this.getAttribute("data-uuid")); });
+    });
+    body.querySelectorAll(".batt-clear").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var u = this.getAttribute("data-uuid");
+        api(API_BATT_ADMIN, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "clear", uuid: u }) })
+          .then(function () { loadBatt(); });
+      });
+    });
+    // 脚本目标下拉
+    var sel = $("battScriptUuid"), cur = sel.value;
+    var op = "";
+    for (var j = 0; j < nodes.length; j++) op += '<option value="' + esc(nodes[j].uuid) + '">' + esc(nodes[j].name) + '</option>';
+    sel.innerHTML = op;
+    if (cur) sel.value = cur;
+  }
+  var battNow = Date.now();
+  function loadBatt() {
+    return api(API_BATT_ADMIN).then(function (r) {
+      battData = r.battery || {};
+      BATT_TOKEN = r.token || "";
+      battNow = r.now || Date.now();
+      $("battToken").value = BATT_TOKEN;
+      $("battEndpoint").value = location.origin + "/api/cpu-model/battery";
+      renderBatt();
+    }).catch(function (e) { setMsg("battMsg", "加载失败：" + e.message, "err"); });
+  }
+  function genScript(uuid) {
+    var mode = $("battScriptMode").value;
+    var getLevel, getCharging;
+    if (mode === "sysfs") {
+      getLevel = 'cat /sys/class/power_supply/battery/capacity 2>/dev/null';
+      getCharging = 'grep -q "Charging" /sys/class/power_supply/battery/status 2>/dev/null && echo 1 || echo 0';
+    } else {
+      getLevel = 'dumpsys battery 2>/dev/null | awk -F: \'/level:/{gsub(/[^0-9]/,"",$2);print $2;exit}\'';
+      getCharging = 'dumpsys battery 2>/dev/null | awk -F: \'/status:/{gsub(/ /,"",$2);print ($2==2?"1":"0");exit}\'';
+    }
+    var tokenLine = BATT_TOKEN ? '\nTOKEN="' + BATT_TOKEN + '"' : '';
+    var tokenField = BATT_TOKEN ? ',\\"token\\":\\"$TOKEN\\"' : '';
+    var script = '#!/bin/sh\n' +
+      '# Komari 电量上报脚本（在 Android 设备的 Termux 中运行）\n' +
+      '# 用法：保存为 report_batt.sh，chmod +x，先手动运行一次测试，再设 cron 每分钟执行\n' +
+      'UUID="' + uuid + '"' + tokenLine + '\n' +
+      'API="' + location.origin + '/api/cpu-model/battery"\n' +
+      '\n' +
+      'LEVEL=$(' + getLevel + ')\n' +
+      'CHARGING=$(' + getCharging + ')\n' +
+      '[ -z "$LEVEL" ] && exit 0\n' +
+      'curl -s -X POST "$API" -H "Content-Type: application/json" \\\n' +
+      '  -d "{\\"uuid\\":\\"$UUID\\",\\"level\\":$LEVEL,\\"charging\\":$CHARGING' + tokenField + '}"\n' +
+      '\n' +
+      '# 设置定时（Termux 内）：\n' +
+      '#   pkg install termux-cron && cron\n' +
+      '#   追加一行：* * * * * /path/to/report_batt.sh >>/dev/null 2>&1\n';
+    $("battScript").value = script;
+    $("battScriptUuid").value = uuid;
+    setMsg("battMsg", "已生成脚本，复制上方内容", "ok");
+  }
+  $("btnSaveToken").addEventListener("click", function () {
+    var t = $("battToken").value.trim();
+    api(API_BATT_ADMIN, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: t }) })
+      .then(function () { setMsg("battMsg", "密钥已保存", "ok"); loadBatt(); })
+      .catch(function (e) { setMsg("battMsg", "保存失败：" + e.message, "err"); });
+  });
+  $("btnRefreshBatt").addEventListener("click", function () { loadBatt(); });
+  $("btnGenScript").addEventListener("click", function () { genScript($("battScriptUuid").value); });
+  $("btnCopyEndpoint").addEventListener("click", function () {
+    var inp = $("battEndpoint");
+    try {
+      inp.select();
+      document.execCommand("copy");
+      setMsg("battMsg", "上报接口地址已复制", "ok");
+    } catch (e) {
+      setMsg("battMsg", "复制失败，请手动选择文本框复制", "err");
+    }
+  });
+
+  /* ---------- 初始化 ---------- */
+  function refreshAll() {
+    return Promise.all([api(API_NODES), api(API_MAP), api(API_BENCH), api(API_RATING)]).then(function (res) {
+      nodes = res[0].nodes || []; map = res[1].map || {}; bench = res[2].config || null; rating = res[3].rating || {};
+      renderList(); renderBench();
+      if (selected) select(selected);
+      else { $("empty").style.display = "block"; $("editor").style.display = "none"; }
+      return loadBatt();
+    }).catch(function (e) {
+      $("list").innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
+    });
+  }
+  refreshAll();
+  setInterval(function () { if ($("pane-battery").classList.contains("active")) loadBatt(); }, 15000);
+})();
+</script>
+</body>
+</html>

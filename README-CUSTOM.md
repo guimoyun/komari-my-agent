@@ -6,19 +6,24 @@
 
 ```
 ├── (根目录)          Agent 源码（Go，可 go build 直接编译）
-├── plugin/           面板插件（v3.0.1 zip + script.js + komari-plugin.json）
-│                     装在被监控机之外的 Komari 面板端，负责独立显示温度
+├── plugin/           面板插件
+│   ├── (根目录文件)      旧版纯温度插件 v3.0.1（历史保留）
+│   └── suite/            ★ 合并版 v3.0.0（推荐）：型号/分级/跑分/电量/温度 五合一
+│                         装 plugin/suite/komari-monitor-suite-v3.0.0.zip
 ├── theme/            Glassmorphism 主题（原版，无需改动，仅备份）
 ├── docs/             改造与部署文档
 │   ├── Agent电量采集-说明.md
 │   ├── Agent改造文档-给其他版本用.md
 │   ├── CPU温度独立显示-插件v3说明.md
-│   └── Komari-CPU温度方案-最终总结.md
+│   ├── Komari-CPU温度方案-最终总结.md
+│   └── 型号电量方案/      CPU型号管理器原始总结 + 两个电量上报脚本
 ├── README-CUSTOM.md  本文件
 └── build_custom.sh   全平台编译脚本（18 平台）
 ```
 
-> 部署分两端：被监控机换本仓库编译出的 Agent；面板端装 `plugin/` 里的插件。二者配合，服务端与主题零改动。
+> 部署分两端：被监控机换本仓库编译出的 Agent；面板端装 `plugin/suite/` 里的合并版插件。二者配合，服务端与主题零改动。
+>
+> **面板端推荐装合并版 `komari-monitor-suite-v3.0.0.zip`**（五合一），它取代旧的温度插件和型号管理器，避免两个插件同时挂 `/api/rpc2` hook 冲突。详见 `plugin/suite/说明.md`。
 
 ## 改造目的
 

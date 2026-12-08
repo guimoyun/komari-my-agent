@@ -1,0 +1,891 @@
+/*
+ * Komari 监控增强插件（合并版 v3.0.0）
+ * ---------------------------------------------------------------
+ * 由两个插件合并而来，一套搞定：
+ *   A. CPU 型号管理器 + 跑分链接站点配置（原 cpu-model-manager v2.0.0）
+ *   B. CPU 温度独立显示（原 cpu-temp-report v3.0.1）
+ *
+ * 合并要点：两个插件原本都挂 /api/rpc2 的 response hook，合并为单一 hook，
+ * 先做 cpu_name 改写，再做温度注入/回填，避免双 hook 互相覆盖。
+ * 电量仍由设备 POST 上报（battery 接口），并额外从 GPU 曲线剔除借道的
+ * CPU_Temp 与 Battery 假设备，防止电量数值污染显卡温度曲线。
+ */
+
+/*
+ * Komari CPU 型号管理器 + 跑分链接站点配置
+ * ---------------------------------------------------------------
+ * 功能一：pages/admin.html 左边选服务器、右边填型号，按 UUID 改写下发到前端的 cpu_name
+ *         （映射存 mapping.json，通过 response / wsSend 钩子改写 /rpc2）
+ * 功能二：跑分链接可指定任意网站 / 按型号关键词自动选站 / 按服务器覆盖。
+ *         通过 server.injectHTML() 注入一段前端脚本，拦截主题生成的 PassMark 链接并重写 href，
+ *         主题源码无需改动。配置存 bench-config.json，注入脚本实时 fetch，改完刷新即生效。
+ */
+
+const server = require("server");
+const fs = require("fs");
+const path = require("path");
+
+/* ============================================================
+ * 零、CPU 温度独立显示模块（原 cpu-temp-report 合并入）
+ * ------------------------------------------------------------
+ * 数据流：乙机 Agent 读 CPU 温度 -> 伪装成 GPU 设备 CPU_Temp 上报
+ *   -> 服务端 gpu.temperature 指标(device_name=CPU_Temp)
+ *   -> 本插件 queryMetrics 查出历史点缓存
+ *   -> 拦截图表响应注入 temperature 指标（主题「系统温度」独立曲线）
+ *   -> 从 GPU 曲线剔除 CPU_Temp 与 Battery 假设备
+ *   -> 回填详情页卡片的 temp 字段
+ * ============================================================ */
+const TEMP_FAKE = "CPU_Temp";
+const BATT_FAKE = "Battery";                 // Agent 借道上报的电量假设备（需从 GPU 曲线剔除）
+const SRC_METRIC = "gpu.temperature";        // Agent 借道的指标
+const NEW_METRIC = "temperature";            // 主题「系统温度」曲线真正读的指标
+const CHART_KEYS = ["cpu.usage", "gpu.temperature", "memory.used", "load.average", "temperature"];
+
+const tempCache = new Map();   // entityID -> [{t:ms, v:温度, ts:原始时间}]
+let tempCacheFetchedAt = 0;
+
+function tempNormTime(x) {
+  if (x == null) return NaN;
+  if (typeof x === "number") return x < 1e11 ? x * 1000 : x;
+  const n = Date.parse(x);
+  return isFinite(n) ? n : NaN;
+}
+
+async function refreshTempSeries(hours) {
+  hours = hours || 6;
+  try {
+    const res = await server.call("public:queryMetrics", {
+      metric_key: SRC_METRIC, hours: hours, max_points: 2000,
+      tags: { device_name: TEMP_FAKE },
+    });
+    const series = Array.isArray(res?.series) ? res.series
+      : (Array.isArray(res) ? res : (Array.isArray(res?.data?.series) ? res.data.series : []));
+    const next = new Map();
+    for (const s of series) {
+      const pts = Array.isArray(s?.points) ? s.points : [];
+      const arr = [];
+      for (const p of pts) {
+        if (p == null || p.value == null) continue;
+        const t = tempNormTime(p.time ?? p.timestamp ?? p.ts);
+        if (!isFinite(t)) continue;
+        const dev = p.tags?.device_name ?? s.tags?.device_name ?? s.tag?.device_name;
+        if (dev && String(dev).toLowerCase() !== TEMP_FAKE.toLowerCase()) continue;
+        const v = Number(p.value);
+        if (!isFinite(v) || v <= 0) continue;
+        arr.push({ t, v: Math.round(v * 10) / 10, ts: p.time ?? new Date(t).toISOString() });
+      }
+      if (!arr.length) continue;
+      const eid = String(s.entity_id ?? s.entityID ?? s.uuid ?? "");
+      if (!next.has(eid)) next.set(eid, []);
+      next.get(eid).push(...arr);
+    }
+    for (const [k, v] of next) {
+      v.sort((a, b) => a.t - b.t);
+      const dedup = [];
+      for (const p of v) {
+        if (dedup.length && dedup[dedup.length - 1].t === p.t) dedup[dedup.length - 1] = p;
+        else dedup.push(p);
+      }
+      next.set(k, dedup);
+    }
+    tempCache.clear();
+    for (const [k, v] of next) tempCache.set(k, v);
+    tempCacheFetchedAt = Date.now();
+    return true;
+  } catch (e) {
+    console.log("[cpu-model] 温度 queryMetrics 失败: " + (e && e.message));
+    return false;
+  }
+}
+
+async function ensureTempCache(hours) {
+  if (Date.now() - tempCacheFetchedAt > 20000 || tempCache.size === 0) await refreshTempSeries(hours || 6);
+}
+
+function isVirtualDevice(o, name) {
+  const tags = o?.tags ?? o?.tag ?? o?.labels ?? {};
+  const n = String(tags.device_name ?? tags.gpu_name ?? tags.name ?? "");
+  return n.trim().toLowerCase() === name.toLowerCase();
+}
+
+function tempParseBody(body) {
+  if (typeof body !== "string" || body.length < 2) return null;
+  try { return JSON.parse(body); } catch (e) { return null; }
+}
+
+function getSeriesContainers(obj) {
+  const found = [];
+  const walk = (o, depth) => {
+    if (!o || typeof o !== "object" || depth > 6) return;
+    if (Array.isArray(o.series)) found.push(o);
+    for (const k of Object.keys(o)) {
+      const v = o[k];
+      if (v && typeof v === "object") walk(v, depth + 1);
+    }
+  };
+  walk(obj, 0);
+  return found;
+}
+
+// 拦截图表响应：注入 temperature + 剔除 GPU 曲线里的 CPU_Temp 与 Battery
+async function rewriteMetricsResponse(res) {
+  await ensureTempCache(6);
+  const obj = tempParseBody(res.body);
+  if (!obj) return;
+  const containers = getSeriesContainers(obj);
+  if (!containers.length) return;
+  let changed = false;
+  for (const c of containers) {
+    const series = c.series;
+    if (!Array.isArray(series) || !series.length) continue;
+    if (!series.some((s) => CHART_KEYS.includes(s?.metric_key))) continue;
+    let entity = "";
+    for (const s of series) { if (s?.entity_id) { entity = String(s.entity_id); break; } }
+
+    // ① 剔除 GPU 温度序列里的假设备（CPU_Temp 温度 + Battery 电量）
+    const gpuKept = [];
+    for (const s of series) {
+      if (s?.metric_key !== SRC_METRIC) { gpuKept.push(s); continue; }
+      if (isVirtualDevice(s, TEMP_FAKE) || isVirtualDevice(s, BATT_FAKE)) { changed = true; continue; }
+      const pts = Array.isArray(s.points) ? s.points : [];
+      const kept = pts.filter((p) => {
+        const dev = p?.tags?.device_name ?? p?.device_name ?? p?.labels?.device_name;
+        const n = String(dev ?? "").trim().toLowerCase();
+        if (n === TEMP_FAKE.toLowerCase() || n === BATT_FAKE.toLowerCase()) { changed = true; return false; }
+        return true;
+      });
+      if (kept.length !== pts.length) { s.points = kept; changed = true; }
+      gpuKept.push(s);
+    }
+    c.series = gpuKept;
+
+    // ② 注入 temperature series（主题「系统温度」独立曲线）
+    const hasTemp = c.series.some((s) => s?.metric_key === NEW_METRIC && Array.isArray(s.points) && s.points.length);
+    const points = (tempCache.get(entity) || tempCache.get("") || []).map((p) => ({
+      time: p.ts, value: p.v, tags: { device_name: "CPU" },
+    }));
+    if (!hasTemp && points.length) {
+      c.series.push({
+        metric_key: NEW_METRIC, entity_id: entity, type: "gauge", unit: "°C",
+        tags: { device_name: "CPU" }, downsampled: false, count: points.length, points: points,
+      });
+      changed = true;
+    }
+  }
+  if (changed) res.body = JSON.stringify(obj);
+}
+
+function fillTempRecord(rec) {
+  const uuid = String(rec.client ?? rec.uuid ?? "");
+  const arr = tempCache.get(uuid) || tempCache.get("") || [];
+  if (!arr.length) return false;
+  const rt = tempNormTime(rec.time);
+  let best = arr[arr.length - 1];
+  if (isFinite(rt)) for (const p of arr) { if (Math.abs(p.t - rt) < Math.abs(best.t - rt)) best = p; }
+  if (best && best.v > 0) { rec.temp = best.v; return true; }
+  return false;
+}
+
+function fillRecentRecordsTemp(obj) {
+  let changed = false;
+  const apply = (o) => {
+    if (!o || typeof o !== "object") return;
+    const result = o.result ?? o;
+    const records = result?.records;
+    if (!Array.isArray(records)) return;
+    for (const rec of records) {
+      if (!rec || typeof rec !== "object") continue;
+      if (Number(rec.temp ?? 0) > 0) continue;
+      if (fillTempRecord(rec)) changed = true;
+    }
+  };
+  if (Array.isArray(obj)) obj.forEach(apply); else apply(obj);
+  return changed;
+}
+
+function fillLatestMapTemp(obj) {
+  let changed = false;
+  const result = obj?.result ?? obj;
+  if (!result || typeof result !== "object" || Array.isArray(result)) return false;
+  for (const [k, node] of Object.entries(result)) {
+    if (!node || typeof node !== "object") continue;
+    if (Number(node.temp ?? 0) > 0) continue;
+    const uuid = String(node.client ?? node.uuid ?? node.id ?? k);
+    const arr = tempCache.get(uuid) || tempCache.get("") || [];
+    if (!arr.length) continue;
+    const v = arr[arr.length - 1].v;
+    if (v > 0) { node.temp = v; changed = true; }
+  }
+  return changed;
+}
+
+// 温度响应处理：根据 res.body 内容判断类型（req.body 在 response hook 里恒为空）
+async function handleTempResponse(res) {
+  await ensureTempCache(6);
+  const obj = tempParseBody(res.body);
+  if (!obj) return;
+  const result = obj.result ?? obj;
+  const containers = getSeriesContainers(obj);
+  if (containers.length && containers.some((c) => c.series.some((s) => s?.metric_key === "gpu.temperature"))) {
+    await rewriteMetricsResponse(res);
+    return;
+  }
+  if (result && Array.isArray(result.records)) {
+    if (fillRecentRecordsTemp(obj)) res.body = JSON.stringify(obj);
+    return;
+  }
+  if (result && typeof result === "object" && !Array.isArray(result)) {
+    if (fillLatestMapTemp(obj)) res.body = JSON.stringify(obj);
+    return;
+  }
+}
+
+/* ============================================================
+ * 一、CPU 型号按服务器覆盖
+ * ============================================================ */
+const MAP_FILE = path.join(__storageDir__, "mapping.json");
+let cpuMap = {}; // { "<uuid>": "自定义型号" }
+
+function loadMap() {
+  try {
+    if (fs.existsSync(MAP_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(MAP_FILE, "utf8"));
+      cpuMap = parsed && typeof parsed === "object" ? parsed : {};
+    }
+  } catch (e) {
+    console.log("[cpu-model] 读取映射失败: " + e.message);
+    cpuMap = {};
+  }
+}
+
+function saveMap() {
+  try {
+    fs.writeFileSync(MAP_FILE, JSON.stringify(cpuMap, null, 2), "utf8");
+    return true;
+  } catch (e) {
+    console.log("[cpu-model] 保存映射失败: " + e.message);
+    return false;
+  }
+}
+
+function rewrite(value, stats, keyHint) {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) rewrite(value[i], stats, null);
+    return;
+  }
+  if (value && typeof value === "object") {
+    if (typeof value.cpu_name === "string") {
+      const uuid = typeof value.uuid === "string" ? value.uuid : keyHint;
+      if (uuid && Object.prototype.hasOwnProperty.call(cpuMap, uuid)) {
+        const target = cpuMap[uuid];
+        if (target && target !== value.cpu_name) {
+          value.cpu_name = target;
+          stats.count++;
+        }
+      }
+    }
+    for (const k in value) {
+      if (Object.prototype.hasOwnProperty.call(value, k)) rewrite(value[k], stats, k);
+    }
+  }
+}
+
+function processBody(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const t = raw.trim();
+  if (t.charAt(0) !== "{" && t.charAt(0) !== "[") return null;
+  let obj;
+  try { obj = JSON.parse(t); } catch (e) { return null; }
+  const stats = { count: 0 };
+  rewrite(obj, stats, null);
+  if (!stats.count) return null;
+  return JSON.stringify(obj);
+}
+
+async function onHttpResponse(req, res) {
+  // 先做 CPU 型号改写（原 cpu-model 功能）
+  try {
+    const next = processBody(res.body);
+    if (next !== null) res.body = next;
+  } catch (e) {}
+  // 再做温度注入/回填（原 cpu-temp 功能）
+  try {
+    await handleTempResponse(res);
+  } catch (e) {}
+}
+
+function onWsSend(ctx, msg) {
+  if (!msg || typeof msg.data !== "string") return;
+  const next = processBody(msg.data);
+  if (next !== null) return { data: next, type: msg.type };
+}
+
+/* ============================================================
+ * 二、跑分链接网站配置
+ * ============================================================ */
+const BENCH_FILE = path.join(__storageDir__, "bench-config.json");
+const RATING_FILE = path.join(__storageDir__, "rating.json");
+const BATTERY_FILE = path.join(__storageDir__, "battery.json");
+const BATT_TOKEN_FILE = path.join(__storageDir__, "battery-token.txt");
+let ratingMap = {}; // { "<uuid>": { tier: "C", label: "入门 ARM 级" } }
+let batteryMap = {}; // { "<uuid>": { level: 70, charging: false, ts, updatedText, source } }
+let batteryToken = ""; // 上报密钥，空表示不校验
+
+function loadRating() {
+  try {
+    if (fs.existsSync(RATING_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(RATING_FILE, "utf8"));
+      ratingMap = parsed && typeof parsed === "object" ? parsed : {};
+    }
+  } catch (e) {
+    console.log("[cpu-model] 分级配置读取失败: " + e.message);
+    ratingMap = {};
+  }
+}
+
+function saveRating() {
+  try {
+    fs.writeFileSync(RATING_FILE, JSON.stringify(ratingMap, null, 2), "utf8");
+    return true;
+  } catch (e) {
+    console.log("[cpu-model] 分级配置保存失败: " + e.message);
+    return false;
+  }
+}
+
+function loadBattery() {
+  try {
+    if (fs.existsSync(BATTERY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(BATTERY_FILE, "utf8"));
+      batteryMap = parsed && typeof parsed === "object" ? parsed : {};
+    }
+  } catch (e) {
+    console.log("[cpu-model] 电量数据读取失败: " + e.message);
+    batteryMap = {};
+  }
+  try {
+    if (fs.existsSync(BATT_TOKEN_FILE)) batteryToken = fs.readFileSync(BATT_TOKEN_FILE, "utf8").trim();
+  } catch (e) {
+    batteryToken = "";
+  }
+}
+
+function saveBattery() {
+  try {
+    fs.writeFileSync(BATTERY_FILE, JSON.stringify(batteryMap, null, 2), "utf8");
+    return true;
+  } catch (e) {
+    console.log("[cpu-model] 电量数据保存失败: " + e.message);
+    return false;
+  }
+}
+
+function defaultBench() {
+  return {
+    defaultSite: "passmark",   // 全局默认网站 key
+    autoMode: true,            // 是否按型号关键词自动选站
+    sites: {
+      passmark: "https://www.cpubenchmark.net/cpu_lookup.php?cpu={cpu}",
+      geekbench: "https://browser.geekbench.com/v6/cpu/search?q={cpu}",
+      cpumonkey: "https://www.cpu-monkey.com/en/search?q={cpu}",
+      notebookcheck: "https://www.notebookcheck.net/index.php?id=95&type=988&search={cpu}",
+      bmcx: "https://cpu.bmcx.com/",
+      sbc: "https://sbc.compare/"
+    },
+    customTemplate: "",        // 自定义模板，用 {cpu} 占位
+    autoRules: [
+      // ARM / 移动 SoC / Apple Silicon：Geekbench 收录更全
+      { pattern: "cortex-a|aarch64|armv8|armv9|apple m[1-9]|snapdragon|kirin|exynos|dimensity|neoverse|graviton|ampere|kunpeng|phytium|thunderx|cortex-x|mountain", site: "geekbench" },
+      // 常见 x86：PassMark 收录更全
+      { pattern: "xeon|epyc|core i|core ultra|ryzen|celeron|pentium|atom|threadripper|opteron|amd fx|core 2", site: "passmark" }
+    ],
+    byServer: {}               // { "<uuid>": "<site key | custom>" }
+  };
+}
+
+let bench = defaultBench();
+
+function normalizeBench(p) {
+  const d = defaultBench();
+  if (!p || typeof p !== "object") return d;
+  return {
+    defaultSite: typeof p.defaultSite === "string" ? p.defaultSite : d.defaultSite,
+    autoMode: typeof p.autoMode === "boolean" ? p.autoMode : d.autoMode,
+    sites: Object.assign({}, d.sites, (p.sites && typeof p.sites === "object") ? p.sites : {}),
+    customTemplate: typeof p.customTemplate === "string" ? p.customTemplate : d.customTemplate,
+    autoRules: Array.isArray(p.autoRules) ? p.autoRules : d.autoRules,
+    byServer: (p.byServer && typeof p.byServer === "object") ? p.byServer : {}
+  };
+}
+
+function loadBench() {
+  try {
+    if (fs.existsSync(BENCH_FILE)) {
+      bench = normalizeBench(JSON.parse(fs.readFileSync(BENCH_FILE, "utf8")));
+    }
+  } catch (e) {
+    console.log("[cpu-model] 跑分配置读取失败: " + e.message);
+    bench = defaultBench();
+  }
+}
+
+function saveBench() {
+  try {
+    fs.writeFileSync(BENCH_FILE, JSON.stringify(bench, null, 2), "utf8");
+    return true;
+  } catch (e) {
+    console.log("[cpu-model] 跑分配置保存失败: " + e.message);
+    return false;
+  }
+}
+
+/* 注入到浏览器的脚本：拦截主题生成的 PassMark 链接并按配置重写。
+ * 使用反引号字符串，内部不使用 ${} 模板插值，避免被运行时提前解析。 */
+const INJECT_JS = `(function () {
+  "use strict";
+  var API = "/api/cpu-model/bench-config-public";
+  var cfg = null;
+  var UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+  // 主题分级配色（与 cpuBenchmark.ts / InstanceDetail.vue 保持一致）
+  var ALL_TEXT = ["text-yellow-500", "text-blue-500", "text-green-500", "text-orange-500", "text-red-400", "text-muted-foreground"];
+  var ALL_BAR = ["bg-yellow-500", "bg-blue-500", "bg-green-500", "bg-orange-500", "bg-red-400", "bg-slate-400"];
+  var TIER_TEXT = { S: "text-yellow-500", A: "text-blue-500", B: "text-green-500", C: "text-orange-500", D: "text-red-400", "?": "text-muted-foreground" };
+  var TIER_BAR = { S: "bg-yellow-500", A: "bg-blue-500", B: "bg-green-500", C: "bg-orange-500", D: "bg-red-400", "?": "bg-slate-400" };
+  var TIER_PCT = { S: 92, A: 76, B: 58, C: 38, D: 20, "?": 0 };
+
+  function currentUuid() {
+    var m = String(location.href || "").match(UUID_RE);
+    return m ? m[0] : "";
+  }
+
+  function pickSite(cpu, uuid) {
+    if (!cfg) return null;
+    // 1) 按服务器覆盖优先
+    if (uuid && cfg.byServer && cfg.byServer[uuid]) {
+      var s = cfg.byServer[uuid];
+      if (s === "custom" || cfg.sites[s]) return s;
+    }
+    // 2) 按型号关键词自动选站
+    if (cfg.autoMode && Array.isArray(cfg.autoRules)) {
+      for (var i = 0; i < cfg.autoRules.length; i++) {
+        var r = cfg.autoRules[i];
+        if (!r || !r.pattern) continue;
+        try {
+          if (new RegExp(r.pattern, "i").test(cpu)) {
+            if (r.site === "custom" || cfg.sites[r.site]) return r.site;
+          }
+        } catch (e) {}
+      }
+    }
+    // 3) 全局默认
+    return cfg.defaultSite || "passmark";
+  }
+
+  function templateFor(site) {
+    if (!cfg) return "";
+    if (site === "custom") return cfg.customTemplate || "";
+    return cfg.sites[site] || "";
+  }
+
+  function rewrite() {
+    if (!cfg) return;
+    var uuid = currentUuid();
+    var links = document.querySelectorAll('a[href*="cpubenchmark.net"]');
+    for (var i = 0; i < links.length; i++) {
+      var a = links[i];
+      var href = a.getAttribute("href") || "";
+      var cpu = "";
+      try {
+        var u = new URL(href, location.href);
+        cpu = u.searchParams.get("cpu") || "";
+      } catch (e) {}
+      if (!cpu) continue;
+      var site = pickSite(cpu, uuid);
+      if (!site) continue;
+      var tpl = templateFor(site);
+      if (!tpl || tpl.indexOf("{cpu}") < 0) continue;
+      var target = tpl.replace(/\\{cpu\\}/g, encodeURIComponent(cpu));
+      if (a.getAttribute("href") !== target) {
+        a.setAttribute("href", target);
+        a.setAttribute("data-bench-site", site);
+        a.setAttribute("title", "跑分查询（站点：" + site + "）");
+      }
+    }
+    applyRating(uuid);
+  }
+
+  // 手动覆盖分级徽章：把主题算出的 tier / label / 进度条 / 配色改成指定值
+  // 健壮版：纯遍历定位，不依赖跑分链接（二者是兄弟节点），且绝不使用带方括号的 CSS 选择器
+  var applying = false;
+  function findBadge() {
+    // 进度条 div 带 inline width，是徽章最稳定的锚点；它的爷爷即徽章容器
+    var bars = document.querySelectorAll('div[style*="width"]');
+    for (var i = 0; i < bars.length; i++) {
+      var bar = bars[i];
+      var box = bar.parentElement && bar.parentElement.parentElement;
+      if (!box) continue;
+      var spans = box.querySelectorAll('span');
+      var tierSpan = null, labelSpan = null;
+      for (var j = 0; j < spans.length; j++) {
+        var c = spans[j].className || "";
+        if (!tierSpan && c.indexOf("font-bold") >= 0) tierSpan = spans[j];
+        if (!labelSpan && c.indexOf("text-[11px]") >= 0) labelSpan = spans[j];
+      }
+      if (tierSpan && labelSpan) return { tierSpan: tierSpan, bar: bar, labelSpan: labelSpan };
+    }
+    return null;
+  }
+
+  function applyRating(uuid) {
+    if (applying) return;
+    if (!cfg || !cfg.rating || !uuid || !cfg.rating[uuid]) return;
+    var r = cfg.rating[uuid];
+    var tier = r.tier || "";
+    var label = r.label || "";
+    if (!tier && !label) return;
+    var badge = findBadge();
+    if (!badge) return;
+    applying = true;
+    try {
+      var defaultLabel = { S: "顶级", A: "高性能", B: "主流", C: "较旧平台", D: "入门/老旧", "?": "未收录" };
+      if (tier && TIER_TEXT[tier]) {
+        var ts = badge.tierSpan;
+        if (ts.textContent !== tier) ts.textContent = tier;
+        for (var a = 0; a < ALL_TEXT.length; a++) if (ts.classList.contains(ALL_TEXT[a])) ts.classList.remove(ALL_TEXT[a]);
+        if (!ts.classList.contains(TIER_TEXT[tier])) ts.classList.add(TIER_TEXT[tier]);
+      }
+      if (tier && TIER_BAR[tier]) {
+        var bar = badge.bar;
+        var wantW = TIER_PCT[tier] + "%";
+        if (bar.style.width !== wantW) bar.style.width = wantW;
+        for (var b = 0; b < ALL_BAR.length; b++) if (bar.classList.contains(ALL_BAR[b])) bar.classList.remove(ALL_BAR[b]);
+        if (!bar.classList.contains(TIER_BAR[tier])) bar.classList.add(TIER_BAR[tier]);
+      }
+      var text = label || defaultLabel[tier] || "";
+      if (text && badge.labelSpan.textContent !== text) badge.labelSpan.textContent = text;
+    } catch (e) {
+    } finally {
+      applying = false;
+    }
+  }
+
+  function init() {
+    fetch(API, { credentials: "same-origin" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.config) { cfg = j.config; cfg.rating = j.rating || {}; rewrite(); }
+      })
+      .catch(function () {});
+  }
+
+  /* ---------- 电量徽章 ---------- */
+  var BATT_API = "/api/cpu-model/battery-public";
+  var battState = null;
+  var BATT_POLL_MS = 10000;
+
+  function battColor(level, charging) {
+    if (charging) return "#22c55e";
+    if (level <= 15) return "#ef4444";
+    if (level <= 35) return "#f59e0b";
+    return "#22c55e";
+  }
+
+  // 找到 GPU 卡片：含文本 "GPU" 且带 break-words 值的小卡片
+  function findGpuCard() {
+    var spans = document.querySelectorAll("span");
+    for (var i = 0; i < spans.length; i++) {
+      var s = spans[i];
+      if ((s.textContent || "").trim() !== "GPU") continue;
+      // 向上找同时包含 break-words 兄弟的卡片容器
+      var box = s.parentElement && s.parentElement.parentElement;
+      if (!box) continue;
+      if (box.querySelector(".break-words")) return box;
+    }
+    return null;
+  }
+
+  function renderBattery() {
+    if (!battState || typeof battState.level !== "number") return;
+    var level = Math.max(0, Math.min(100, Math.round(battState.level)));
+    var charging = !!battState.charging;
+    var sig = level + (charging ? "c" : "n");
+    // 内容签名未变则不碰 DOM，避免任何重入/无限循环
+    if (window.__battSig === sig) return;
+    var card = findGpuCard();
+    if (!card || !card.parentElement) return;
+    var color = battColor(level, charging);
+    var parent = card.parentElement;
+    var badge = parent.querySelector('[data-cpu-battery]');
+
+    // 图标：充满/充电闪电 / 普通电池
+    var icon = charging
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + color + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.09 12.55a1 1 0 0 0 .77 1.63H11l-1 8 8.91-10.55a1 1 0 0 0-.77-1.63H12l1-8z"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + color + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 11v2"/></svg>';
+
+    if (!badge) {
+      badge = document.createElement("div");
+      badge.setAttribute("data-cpu-battery", "1");
+      parent.appendChild(badge);
+    }
+    badge.className = "min-w-0 flex flex-col gap-1 rounded-sm bg-slate-500/5 p-2";
+    badge.innerHTML =
+      '<div class="flex gap-1 items-center text-muted-foreground">' + icon +
+      '<span class="text-xs sm:text-sm">电量</span></div>' +
+      '<div class="flex items-center gap-1.5">' +
+        '<span class="text-xs sm:text-sm break-words" style="color:' + color + ';font-weight:600">' +
+          level + '%' + (charging ? " ⚡充电中" : "") + '</span>' +
+      '</div>' +
+      '<div style="height:5px;border-radius:9999px;background:rgba(148,163,184,.2);overflow:hidden;margin-top:2px">' +
+        '<div style="height:100%;border-radius:9999px;background:' + color + ';width:' + level + '%;transition:width .6s"></div>' +
+      '</div>' +
+      '<span class="text-[11px] text-muted-foreground" data-cpu-battery-time>' +
+        (battState.updatedText || "") + '</span>';
+
+    window.__battSig = sig;
+  }
+
+  function fetchBattery() {
+    var uuid = currentUuid();
+    if (!uuid) return;
+    fetch(BATT_API + "?uuid=" + encodeURIComponent(uuid), { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        if (j && j.battery && j.battery[uuid]) {
+          var b = j.battery[uuid];
+          battState = { level: b.level, charging: b.charging, updatedText: b.updatedText || "" };
+          renderBattery();
+        }
+      })
+      .catch(function () {});
+  }
+
+  // 防重复初始化（injectHTML 可能被多次注入）
+  if (window.__cpuModelInjected) return;
+  window.__cpuModelInjected = true;
+
+  init();
+  fetchBattery();
+  setInterval(fetchBattery, BATT_POLL_MS);
+  window.addEventListener("hashchange", function () { rewrite(); renderBattery(); fetchBattery(); });
+  window.addEventListener("popstate", function () { rewrite(); renderBattery(); fetchBattery(); });
+  setInterval(function () { rewrite(); renderBattery(); }, 1500);
+  // 说明：已移除 MutationObserver。它会因 renderBattery 重建 badge 节点而无限递归，
+  // 导致页面（含管理后台）卡死。改用 1.5s 定时 rewrite + 10s 定时电量 + 路由事件兜底。
+})();`;
+
+/* ============================================================
+ * 三、公共工具与路由
+ * ============================================================ */
+function json(res, code, obj) {
+  res.statusCode = code;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(obj));
+}
+
+function isAdmin(req) {
+  try {
+    const p = req.context && req.context.principal;
+    if (!p) return false;
+    const roles = p.roles || [];
+    for (const r of roles) {
+      if (String(r).toLowerCase().indexOf("admin") >= 0) return true;
+    }
+    return p.type === "user";
+  } catch (e) {
+    return false;
+  }
+}
+
+function load() {
+  loadMap();
+  loadBench();
+  loadRating();
+  loadBattery();
+
+  // 改写 /rpc2 下发数据（HTTP 与 WebSocket 都覆盖）
+  server.hook("response", "/api/rpc2", onHttpResponse);
+  server.hook("response", "/rpc2", onHttpResponse);
+  server.hook("wsSend", "/api/rpc2", onWsSend);
+  server.hook("wsSend", "/rpc2", onWsSend);
+  // 温度：详情页卡片/老图表的额外数据接口
+  server.hook("response", "/api/recent/*", onHttpResponse);
+  server.hook("response", "/api/records/load", onHttpResponse);
+
+  // ---------- CPU 型号管理接口 ----------
+  server.route("GET", "/api/cpu-model/nodes", async function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    try {
+      const clients = await server.call("common:getNodes");
+      const list = [];
+      for (const uuid of Object.keys(clients || {})) {
+        const c = clients[uuid] || {};
+        list.push({
+          uuid: uuid,
+          name: c.name || "",
+          cpu_name: c.cpu_name || "",
+          customized: Object.prototype.hasOwnProperty.call(cpuMap, uuid)
+        });
+      }
+      list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      return json(res, 200, { nodes: list });
+    } catch (e) {
+      return json(res, 502, { error: String(e && e.message || e) });
+    }
+  });
+
+  server.route("GET", "/api/cpu-model/map", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    return json(res, 200, { map: cpuMap });
+  });
+
+  server.route("POST", "/api/cpu-model/map", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    let body;
+    try { body = JSON.parse(req.body || "{}"); } catch (e) {
+      return json(res, 400, { error: "JSON 解析失败" });
+    }
+    const uuid = body.uuid;
+    if (!uuid || typeof uuid !== "string") {
+      return json(res, 400, { error: "缺少 uuid" });
+    }
+    const model = typeof body.cpu_name === "string" ? body.cpu_name.trim() : "";
+    if (model) cpuMap[uuid] = model;
+    else delete cpuMap[uuid];
+    if (!saveMap()) return json(res, 500, { error: "写入配置失败" });
+    return json(res, 200, { ok: true, map: cpuMap });
+  });
+
+  // ---------- 跑分网站配置接口 ----------
+  // 管理界面读写（管理员）
+  server.route("GET", "/api/cpu-model/bench-config", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    return json(res, 200, { config: bench });
+  });
+
+  server.route("POST", "/api/cpu-model/bench-config", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    let body;
+    try { body = JSON.parse(req.body || "{}"); } catch (e) {
+      return json(res, 400, { error: "JSON 解析失败" });
+    }
+    bench = normalizeBench(body.config || body);
+    if (!saveBench()) return json(res, 500, { error: "写入配置失败" });
+    return json(res, 200, { ok: true, config: bench });
+  });
+
+  // 分级覆盖：读取（管理员）
+  server.route("GET", "/api/cpu-model/rating", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    return json(res, 200, { rating: ratingMap });
+  });
+
+  // 分级覆盖：保存/清除某台服务器的 tier 与 label（均空则清除）
+  server.route("POST", "/api/cpu-model/rating", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    let body;
+    try { body = JSON.parse(req.body || "{}"); } catch (e) {
+      return json(res, 400, { error: "JSON 解析失败" });
+    }
+    const uuid = body.uuid;
+    if (!uuid || typeof uuid !== "string") {
+      return json(res, 400, { error: "缺少 uuid" });
+    }
+    const tier = typeof body.tier === "string" ? body.tier.trim() : "";
+    const label = typeof body.label === "string" ? body.label.trim() : "";
+    if (tier || label) ratingMap[uuid] = { tier: tier, label: label };
+    else delete ratingMap[uuid];
+    if (!saveRating()) return json(res, 500, { error: "写入配置失败" });
+    return json(res, 200, { ok: true, rating: ratingMap });
+  });
+
+  // 注入脚本读取（公开，仅含非敏感配置）
+  server.route("GET", "/api/cpu-model/bench-config-public", function (req, res) {
+    return json(res, 200, { config: bench, rating: ratingMap });
+  });
+
+  // ---------- 电量上报与查询 ----------
+  // 设备端上报（公开）：POST { uuid, level, charging, token? }
+  server.route("POST", "/api/cpu-model/battery", function (req, res) {
+    let body;
+    try { body = JSON.parse(req.body || "{}"); } catch (e) {
+      return json(res, 400, { error: "JSON 解析失败" });
+    }
+    const uuid = typeof body.uuid === "string" ? body.uuid.trim() : "";
+    if (!uuid) return json(res, 400, { error: "缺少 uuid" });
+    // 上报密钥校验（若配置了 token）
+    if (batteryToken && String(body.token || "") !== batteryToken) {
+      return json(res, 403, { error: "上报密钥错误" });
+    }
+    let level = Number(body.level);
+    if (!isFinite(level)) return json(res, 400, { error: "level 必须是数字" });
+    level = Math.max(0, Math.min(100, Math.round(level)));
+    const charging = body.charging === true || body.charging === 1 || body.charging === "1";
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    batteryMap[uuid] = {
+      level: level,
+      charging: charging,
+      ts: Date.now(),
+      updatedText: "更新于 " + hh + ":" + mm,
+      source: "post"
+    };
+    if (!saveBattery()) return json(res, 500, { error: "写入电量数据失败" });
+    return json(res, 200, { ok: true, level: level, charging: charging });
+  });
+
+  // 前端读取（公开）：返回全部或指定 uuid 的电量
+  server.route("GET", "/api/cpu-model/battery-public", function (req, res) {
+    return json(res, 200, { battery: batteryMap });
+  });
+
+  // 管理端：读取全部电量 + 上报密钥
+  server.route("GET", "/api/cpu-model/battery-admin", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    return json(res, 200, { battery: batteryMap, token: batteryToken, now: Date.now() });
+  });
+
+  // 管理端：设置上报密钥 / 清除某台电量数据
+  server.route("POST", "/api/cpu-model/battery-admin", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
+    let body;
+    try { body = JSON.parse(req.body || "{}"); } catch (e) {
+      return json(res, 400, { error: "JSON 解析失败" });
+    }
+    if (body.action === "clear" && body.uuid) {
+      delete batteryMap[body.uuid];
+      saveBattery();
+      return json(res, 200, { ok: true, battery: batteryMap });
+    }
+    if (typeof body.token === "string") {
+      batteryToken = body.token.trim();
+      try {
+        fs.writeFileSync(BATT_TOKEN_FILE, batteryToken, "utf8");
+      } catch (e) {}
+      return json(res, 200, { ok: true, token: batteryToken });
+    }
+    return json(res, 200, { ok: true });
+  });
+
+  // ---------- 注入前端脚本 ----------
+  server.injectHTML("", '<script>' + INJECT_JS + '</script>');
+
+  // ---------- 温度调试状态接口（验证数据是否通）----------
+  server.route("GET", "/cpu-temp-status", async function (req, res) {
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    await refreshTempSeries(1);
+    const summary = {};
+    let total = 0;
+    for (const [k, v] of tempCache) { summary[k || "(default)"] = v.length ? v[v.length - 1].v : null; total += v.length; }
+    res.end(JSON.stringify({ ok: true, latestByNode: summary, points: total }));
+  });
+
+  console.log("[cpu-model] 合并版已加载：映射 " + Object.keys(cpuMap).length + " 条，跑分站点 " + bench.defaultSite + "，温度模块就绪");
+  refreshTempSeries(6); // 预热温度缓存
+}
+
+function unload() {
+  tempCache.clear();
+  console.log("[cpu-model] 合并版已卸载");
+}
