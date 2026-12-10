@@ -435,8 +435,20 @@ EOF
         }
     }
 
+    // UFI Tools 有些版本在插件脚本执行时还没有完成主界面挂载。
+    // 原版只查询一次会静默失去整个界面；等待后再挂载，并保留 body 回退。
+    const waitForMount = async () => {
+        for (let i = 0; i < 40; i++) {
+            const element = document.querySelector('.functions-container')
+            if (element) return element
+            await new Promise(resolve => setTimeout(resolve, 250))
+        }
+        return document.body
+    }
+    const mount = await waitForMount()
+    if (!mount) throw new Error('找不到 UFI Tools 页面容器')
     // 插入UI
-    document.querySelector('.functions-container')?.insertAdjacentHTML('afterend', `
+    const uiHTML = `
     <div id="IFRAME_KANO_KomariAgent" style="width:100%;margin-top:10px;">
         <div class="title"><strong>Komari Agent UFI Tools 助手 v${PLUGIN_VERSION}</strong>
             <div style="display:inline-block;" id="collapse_KomariAgent_btn"></div>
@@ -484,7 +496,8 @@ EOF
                 </ul>
             </div>
         </div>
-    </div>`)
+    </div>`
+    mount.insertAdjacentHTML(mount === document.body ? 'beforeend' : 'afterend', uiHTML)
 
     const box = document.querySelector('#KomariAgent_action_box')
     ;[installBtn, uploadBtn, updateBtn, uninstallBtn, startBtn, stopBtn, restartBtn, diagBtn, bootBtn].forEach(b => box?.appendChild(b))
@@ -501,7 +514,7 @@ EOF
         }
     })
 
-    collapseGen('#collapse_KomariAgent_btn', '#collapse_KomariAgent', '#collapse_KomariAgent', async (open) => {
+    const onCollapse = async (open) => {
         if (open) {
             refreshUI()
             if (Log_INTERVAL) clearInterval(Log_INTERVAL)
@@ -510,7 +523,25 @@ EOF
             clearInterval(Log_INTERVAL)
             Log_INTERVAL = null
         }
-    })
+    }
+    if (typeof collapseGen === 'function') {
+        collapseGen('#collapse_KomariAgent_btn', '#collapse_KomariAgent', '#collapse_KomariAgent', onCollapse)
+    } else {
+        // Older/minimal UFI Tools builds may not expose collapseGen.
+        const toggle = document.querySelector('#collapse_KomariAgent_btn')
+        const panel = document.querySelector('#collapse_KomariAgent')
+        if (toggle && panel) {
+            toggle.textContent = '展开'
+            toggle.style.cursor = 'pointer'
+            toggle.onclick = async () => {
+                const open = panel.dataset.name === 'close'
+                panel.dataset.name = open ? 'open' : 'close'
+                panel.style.height = open ? 'auto' : '0'
+                toggle.textContent = open ? '收起' : '展开'
+                await onCollapse(open)
+            }
+        }
+    }
 
     window.refreshKomariLog = refreshLog
     window.uploadKomariAgent = () => uploadBtn.onclick()
