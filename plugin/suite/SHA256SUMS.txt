@@ -1,1 +1,1 @@
-d436618ee81853e8f65f82b8a67ad6d98b8071393bcb0c918ed68387dd306d6d  komari-monitor-suite-v3.0.4.zip
+c09cb62cfccce8bd399f8a34d7f5e67c3c0f90a376675c2d01ecca1fccbd614d  komari-monitor-suite-v3.0.5.zip

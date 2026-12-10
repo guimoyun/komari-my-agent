@@ -1,5 +1,5 @@
 /*
- * Komari 监控增强插件（合并版 v3.0.4）
+ * Komari 监控增强插件（合并版 v3.0.5）
  * ---------------------------------------------------------------
  * 由两个插件合并而来，一套搞定：
  *   A. CPU 型号管理器 + 跑分链接站点配置（原 cpu-model-manager v2.0.0）
@@ -1020,16 +1020,6 @@ function load() {
 
   // ---------- 注入前端脚本 ----------
   server.injectHTML("", '<script>' + INJECT_JS + '</script>');
-
-  // ---------- 温度调试状态接口（验证数据是否通）----------
-  server.route("GET", "/cpu-temp-status", async function (req, res) {
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    await ensureTempCache(6);
-    const summary = {};
-    let total = 0;
-    for (const [k, v] of tempCache) { summary[k || "(default)"] = v.length ? v[v.length - 1].v : null; total += v.length; }
-    res.end(JSON.stringify({ ok: true, latestByNode: summary, points: total }));
-  });
 
   console.log("[cpu-model] 合并版已加载：映射 " + Object.keys(cpuMap).length + " 条，跑分站点 " + bench.defaultSite + "，温度模块就绪");
   ensureTempCache(6); // 预热温度缓存

@@ -4,13 +4,17 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function fixture(call) {
-  const routes = new Map();
+function fixture(call, options = {}) {
+  const routes = new Map((options.existingRoutes || []).map(route => [route, 'legacy']));
   const context = vm.createContext({
     require: (name) => name === 'server' ? {
       call,
       hook() {}, injectHTML() {},
-      route(method, url, handler) { routes.set(`${method} ${url}`, handler); },
+      route(method, url, handler) {
+        const key = `${method} ${url}`;
+        if (options.rejectDuplicateRoutes && routes.has(key)) throw new Error(`already registered: ${key}`);
+        routes.set(key, handler);
+      },
     } : require(name),
     __storageDir__: '/unused',
     console: { log() {} },
@@ -247,4 +251,13 @@ test('offline latest-status response restores stale CPU temperature', () => {
   `,context);
   assert.equal(context.node.temp,46);
   assert.equal(vm.runInContext("nodeOnlineState.get('node-1')",context),false);
+});
+
+test('combined plugin does not register the legacy temperature debug route', async () => {
+  const {context,routes} = fixture(async () => ({series:[]}), {
+    existingRoutes:['GET /cpu-temp-status'], rejectDuplicateRoutes:true,
+  });
+  assert.doesNotThrow(()=>vm.runInContext('load()',context));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(routes.get('GET /cpu-temp-status'),'legacy');
 });
