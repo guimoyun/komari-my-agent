@@ -4,7 +4,7 @@ Linux CPU/SoC 温度采集 + Komari 面板监控增强插件。**电量徽章继
 
 ## 下载与入口
 
-- [监控增强插件 v3.0.2](plugin/suite/komari-monitor-suite-v3.0.2.zip)：面板端安装，提供型号、分级、跑分链接、电量徽章、温度曲线。
+- [监控增强插件 v3.0.3](plugin/suite/komari-monitor-suite-v3.0.3.zip)：面板端安装，提供型号、分级、跑分链接、电量徽章、温度曲线。
 - [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
 - Agent 源码位于仓库根目录；二进制需自行编译。只有本仓库发布 Release 后，在线安装才可用。
 - [上游参数说明](readme.md) / [改造版说明](README-CUSTOM.md)。
@@ -84,6 +84,12 @@ Windows（管理员 PowerShell）：
 | 禁用自动更新（默认） | `--disable-auto-update` | `AGENT_DISABLE_AUTO_UPDATE=true` | `"disable_auto_update": true` |
 
 可选电量指标仅作为 `device_name=Battery` 的 GPU 数据发送，支持真实 0%，读不到时不发送；不包含充电状态。它不驱动插件电量徽章。独立脚本方案见 [电量说明](docs/Agent电量采集-说明.md)。
+
+## 温度读数说明
+
+Linux 优先读取 CPU 封装或芯片温度，同优先级多个传感器取最高值；AMD 优先 Tdie，避免 Tctl 的散热控制偏置。无明确 CPU 传感器时回退 SoC，最后才使用未标注的 `tsens_tz` 通道。温度不是机壳或电池温度，多核热点也可能高于系统工具显示的平均值。sysfs 按内核规范统一从毫摄氏度换算。
+
+插件图表优先沿用当前响应中的 CPU 样本，避免混用节点与时间范围；卡片回填仅使用时间相差不超过 3 分钟的同节点样本。采集修复需要替换设备 Agent，显示修复需要升级插件。没有目标设备传感器输出时，无法保证回退通道就是其真实 CPU 温度。
 
 ## 验证与排查
 

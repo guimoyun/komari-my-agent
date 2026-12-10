@@ -3,96 +3,99 @@
 package monitoring
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-// CPUTemperature 返回本机 CPU/SoC 温度（摄氏度），读不到返回 0。
-// 遍历 common thermal_zone 与 hwmon，智能挑选 CPU 相关的传感器。
+// CPUTemperature reads CPU/package temperature, falling back to SoC sensors.
+// Linux thermal and hwmon ABI values are millidegrees Celsius.
 func CPUTemperature() float64 {
-	// 1) thermal_zone：按 type 关键字匹配
-	base := "/sys/class/thermal"
-	if entries, err := os.ReadDir(base); err == nil {
-		for _, e := range entries {
-			if !strings.HasPrefix(e.Name(), "thermal_zone") {
-				continue
-			}
-			tpath := filepath.Join(base, e.Name(), "type")
-			tb, err := os.ReadFile(tpath)
-			if err != nil {
-				continue
-			}
-			t := strings.ToLower(strings.TrimSpace(string(tb)))
-			if !isCPUTempType(t) {
-				continue
-			}
-			vb, err := os.ReadFile(filepath.Join(base, e.Name(), "temp"))
-			if err != nil {
-				continue
-			}
-			if v, err := strconv.ParseFloat(strings.TrimSpace(string(vb)), 64); err == nil {
-				if c := normalizeTemp(v); c > 0 {
-					return c
-				}
-			}
+	return cpuTemperatureAt("/sys/class/thermal", "/sys/class/hwmon")
+}
+
+func cpuTemperatureAt(thermalBase, hwmonBase string) float64 {
+	bestRank, best := 0, 0.0
+	consider := func(path string, rank int) {
+		if rank == 0 {
+			return
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		raw, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+		if err != nil {
+			return
+		}
+		value := raw / 1000
+		if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 || value >= 150 {
+			return
+		}
+		// Prefer the hottest reading among equivalent CPU/package sensors.
+		if rank > bestRank || (rank == bestRank && value > best) {
+			bestRank, best = rank, value
 		}
 	}
-	// 2) hwmon：coretemp / k10temp / cpu_thermal
-	hbases := []string{"/sys/class/hwmon"}
-	for _, hb := range hbases {
-		entries, err := os.ReadDir(hb)
-		if err != nil {
+	entries, _ := os.ReadDir(hwmonBase)
+	for _, e := range entries {
+		dir := filepath.Join(hwmonBase, e.Name())
+		nameBytes, _ := os.ReadFile(filepath.Join(dir, "name"))
+		name := strings.ToLower(strings.TrimSpace(string(nameBytes)))
+		rank := cpuTempRank(name)
+		if rank == 0 {
 			continue
 		}
-		for _, e := range entries {
-			dir := filepath.Join(hb, e.Name())
-			nameB, _ := os.ReadFile(filepath.Join(dir, "name"))
-			name := strings.ToLower(strings.TrimSpace(string(nameB)))
-			if !strings.Contains(name, "coretemp") && !strings.Contains(name, "k10temp") &&
-				!strings.Contains(name, "cpu") && !strings.Contains(name, "soc") {
-				continue
-			}
-			for i := 1; i <= 32; i++ {
-				vb, err := os.ReadFile(filepath.Join(dir, "temp"+strconv.Itoa(i)+"_input"))
-				if err != nil {
-					// Keep compatibility with older hwmon layouts.
-					vb, err = os.ReadFile(filepath.Join(dir, "temp_input"+strconv.Itoa(i)))
-				}
-				if err != nil {
+		inputs, _ := filepath.Glob(filepath.Join(dir, "temp*_input"))
+		for _, input := range inputs {
+			labelBytes, _ := os.ReadFile(strings.TrimSuffix(input, "_input") + "_label")
+			label := strings.ToLower(strings.TrimSpace(string(labelBytes)))
+			channelRank := rank
+			switch {
+			case strings.Contains(label, "tdie"), strings.Contains(label, "package"), strings.Contains(label, "tccd"):
+				channelRank = 100 // Tdie avoids the artificial cooling offset of AMD Tctl.
+			case strings.Contains(label, "core"):
+				channelRank = 90
+			case strings.Contains(label, "tctl"):
+				channelRank = 70
+			case label != "":
+				if cpuTempRank(label) == 0 && !strings.Contains(label, "temp") {
 					continue
 				}
-				if v, err := strconv.ParseFloat(strings.TrimSpace(string(vb)), 64); err == nil {
-					if c := normalizeTemp(v); c > 0 {
-						return c
-					}
-				}
 			}
+			consider(input, channelRank)
 		}
 	}
-	return 0
+	entries, _ = os.ReadDir(thermalBase)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "thermal_zone") {
+			continue
+		}
+		dir := filepath.Join(thermalBase, e.Name())
+		kind, _ := os.ReadFile(filepath.Join(dir, "type"))
+		consider(filepath.Join(dir, "temp"), cpuTempRank(string(kind)))
+	}
+	return best
 }
 
-func isCPUTempType(t string) bool {
-	for _, kw := range []string{
-		"x86_pkg_temp", "cpu_thermal", "soc_thermal", "soc", "cpu", "package",
-		"k10temp", "coretemp", "mtktscpu", "tsens_tz", "ap_tz", "max",
-	} {
-		if strings.Contains(t, kw) {
-			return true
+func cpuTempRank(name string) int {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for _, excluded := range []string{"gpu", "battery", "batt", "charger", "skin", "modem", "ddr", "ambient"} {
+		if strings.Contains(name, excluded) {
+			return 0
 		}
 	}
-	return false
-}
-
-func normalizeTemp(v float64) float64 {
-	// 传感器值通常是毫摄氏度(如 55000)，个别已是摄氏度
-	if v > 1000 {
-		v = v / 1000.0
-	}
-	if v > 0 && v < 150 {
-		return v
+	switch {
+	case strings.Contains(name, "x86_pkg_temp"), strings.Contains(name, "package"):
+		return 100
+	case strings.Contains(name, "coretemp"), strings.Contains(name, "k10temp"), strings.Contains(name, "cpu"):
+		return 80
+	case strings.Contains(name, "soc"), strings.Contains(name, "ap_tz"):
+		return 50
+	case strings.HasPrefix(name, "tsens_tz"):
+		return 20 // Unlabelled Qualcomm thermal channels are only a last resort.
 	}
 	return 0
 }

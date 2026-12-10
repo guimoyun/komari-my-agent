@@ -1,5 +1,5 @@
 /*
- * Komari 监控增强插件（合并版 v3.0.2）
+ * Komari 监控增强插件（合并版 v3.0.3）
  * ---------------------------------------------------------------
  * 由两个插件合并而来，一套搞定：
  *   A. CPU 型号管理器 + 跑分链接站点配置（原 cpu-model-manager v2.0.0）
@@ -41,6 +41,7 @@ const SRC_METRIC = "gpu.temperature";        // Agent 借道的指标
 const NEW_METRIC = "temperature";            // 主题「系统温度」曲线真正读的指标
 const CHART_KEYS = ["cpu.usage", "gpu.temperature", "memory.used", "load.average", "temperature"];
 
+const TEMP_MAX_AGE_MS = 180000;
 const tempCache = new Map();   // entityID -> [{t:ms, v:温度, ts:原始时间}]
 let tempCacheFetchedAt = 0;
 let tempRefreshInFlight = null;
@@ -72,7 +73,7 @@ async function refreshTempSeries(hours) {
         const dev = p.tags?.device_name ?? s.tags?.device_name ?? s.tag?.device_name;
         if (dev && String(dev).toLowerCase() !== TEMP_FAKE.toLowerCase()) continue;
         const v = Number(p.value);
-        if (!isFinite(v) || v <= 0) continue;
+        if (!isFinite(v) || v <= 0 || v >= 150) continue;
         arr.push({ t, v: Math.round(v * 10) / 10, ts: p.time ?? new Date(t).toISOString() });
       }
       if (!arr.length) continue;
@@ -147,9 +148,19 @@ async function rewriteMetricsResponse(res) {
     const series = c.series;
     if (!Array.isArray(series) || !series.length) continue;
     if (!series.some((s) => CHART_KEYS.includes(s?.metric_key))) continue;
-    let entity = "";
-    for (const s of series) { if (s?.entity_id) { entity = String(s.entity_id); break; } }
-
+    const entities = new Set(series.map((s) => String(s?.entity_id ?? "")).filter(Boolean));
+    const directTemps = new Map();
+    for (const s of series) {
+      if (s?.metric_key !== SRC_METRIC) continue;
+      const entity = String(s.entity_id ?? "");
+      if (!entity) continue;
+      const pts = (s.points || []).filter((p) => {
+        const device = p?.tags?.device_name ?? s.tags?.device_name ?? s.tag?.device_name;
+        return String(device || "").toLowerCase() === TEMP_FAKE.toLowerCase() &&
+          Number(p.value) > 0 && Number(p.value) < 150;
+      });
+      if (pts.length) directTemps.set(entity, (directTemps.get(entity) || []).concat(pts));
+    }
     // ① 剔除 GPU 温度序列里的假设备（CPU_Temp 温度 + Battery 电量）
     const gpuKept = [];
     for (const s of series) {
@@ -168,14 +179,29 @@ async function rewriteMetricsResponse(res) {
     c.series = gpuKept;
 
     // ② 注入 temperature series（主题「系统温度」独立曲线）
-    const hasTemp = c.series.some((s) => s?.metric_key === NEW_METRIC && Array.isArray(s.points) && s.points.length);
-    const points = (tempCache.get(entity) || tempCache.get("") || []).map((p) => ({
-      time: p.ts, value: p.v, tags: { device_name: "CPU" },
-    }));
-    if (!hasTemp && points.length) {
+    for (const entity of entities) {
+      const hasTemp = c.series.some((s) => s?.metric_key === NEW_METRIC &&
+        String(s.entity_id ?? "") === entity && Array.isArray(s.points) && s.points.some((p) => Number(p.value) > 0));
+      if (hasTemp) continue;
+      // Use the CPU samples in this response first: they already match its
+      // time range and downsampling. Never use another node's history.
+      let points = directTemps.get(entity);
+      if (!points) {
+        const times = series.filter((s) => String(s.entity_id ?? "") === entity)
+          .flatMap((s) => (s.points || []).map((p) => tempNormTime(p.time ?? p.timestamp ?? p.ts)))
+          .filter((t) => isFinite(t));
+        const start = times.length ? times.reduce((a, b) => Math.min(a, b), Infinity) : Date.now() - 6 * 3600000;
+        const end = times.length ? times.reduce((a, b) => Math.max(a, b), -Infinity) : Date.now();
+        points = (tempCache.get(entity) || []).filter((p) => p.t >= start && p.t <= end)
+          .map((p) => ({time:p.ts, value:p.v}));
+      }
+      if (!points.length) continue;
+      // Remove zero-only placeholder curves for this node.
+      c.series = c.series.filter((s) => !(s?.metric_key === NEW_METRIC && String(s.entity_id ?? "") === entity));
+      points = points.map((p) => ({...p, tags:{device_name:"CPU"}}));
       c.series.push({
         metric_key: NEW_METRIC, entity_id: entity, type: "gauge", unit: "°C",
-        tags: { device_name: "CPU" }, downsampled: false, count: points.length, points: points,
+        tags: { device_name: "CPU" }, downsampled: false, count: points.length, points,
       });
       changed = true;
     }
@@ -185,12 +211,12 @@ async function rewriteMetricsResponse(res) {
 
 function fillTempRecord(rec) {
   const uuid = String(rec.client ?? rec.uuid ?? "");
-  const arr = tempCache.get(uuid) || tempCache.get("") || [];
+  const arr = tempCache.get(uuid) || [];
   if (!arr.length) return false;
   const rt = tempNormTime(rec.time);
   let best = arr[arr.length - 1];
   if (isFinite(rt)) for (const p of arr) { if (Math.abs(p.t - rt) < Math.abs(best.t - rt)) best = p; }
-  if (best && best.v > 0) { rec.temp = best.v; return true; }
+  if (best && best.v > 0 && Math.abs(best.t - (isFinite(rt) ? rt : Date.now())) <= TEMP_MAX_AGE_MS) { rec.temp = best.v; return true; }
   return false;
 }
 
@@ -219,9 +245,11 @@ function fillLatestMapTemp(obj) {
     if (!node || typeof node !== "object") continue;
     if (Number(node.temp ?? 0) > 0) continue;
     const uuid = String(node.client ?? node.uuid ?? node.id ?? k);
-    const arr = tempCache.get(uuid) || tempCache.get("") || [];
+    const arr = tempCache.get(uuid) || [];
     if (!arr.length) continue;
-    const v = arr[arr.length - 1].v;
+    const latest = arr[arr.length - 1];
+    const v = latest.v;
+    if (Date.now() - latest.t > TEMP_MAX_AGE_MS || latest.t > Date.now() + TEMP_MAX_AGE_MS) continue;
     if (v > 0) { node.temp = v; changed = true; }
   }
   return changed;
@@ -591,6 +619,8 @@ const INJECT_JS = `(function () {
   var BATT_API = "/api/cpu-model/battery-public";
   var battState = null;
   var BATT_POLL_MS = 10000;
+  var battUuid = "";
+  var BATT_STALE_MS = 180000;
 
   function battColor(level, charging) {
     if (charging) return "#22c55e";
@@ -614,17 +644,26 @@ const INJECT_JS = `(function () {
   }
 
   function renderBattery() {
-    if (!battState || typeof battState.level !== "number") return;
+    var uuid = currentUuid();
+    if (uuid !== battUuid) {
+      battUuid = uuid;
+      battState = null;
+    }
+    if (!uuid || !battState || typeof battState.level !== "number") {
+      var old = document.querySelectorAll('[data-cpu-battery]');
+      for (var i = 0; i < old.length; i++) old[i].remove();
+      return;
+    }
+    var stale = !battState.ts || Date.now() - battState.ts > BATT_STALE_MS;
     var level = Math.max(0, Math.min(100, Math.round(battState.level)));
-    var charging = !!battState.charging;
-    var sig = level + (charging ? "c" : "n");
-    // 内容签名未变则不碰 DOM，避免任何重入/无限循环
-    if (window.__battSig === sig) return;
+    var charging = !stale && !!battState.charging;
+    var sig = uuid + ":" + level + ":" + charging + ":" + stale + ":" + battState.ts;
     var card = findGpuCard();
     if (!card || !card.parentElement) return;
-    var color = battColor(level, charging);
+    var color = stale ? "#94a3b8" : battColor(level, charging);
     var parent = card.parentElement;
     var badge = parent.querySelector('[data-cpu-battery]');
+    if (badge && badge.getAttribute("data-battery-signature") === sig) return;
 
     // 图标：充满/充电闪电 / 普通电池
     var icon = charging
@@ -642,28 +681,28 @@ const INJECT_JS = `(function () {
       '<span class="text-xs sm:text-sm">电量</span></div>' +
       '<div class="flex items-center gap-1.5">' +
         '<span class="text-xs sm:text-sm break-words" style="color:' + color + ';font-weight:600">' +
-          level + '%' + (charging ? " ⚡充电中" : "") + '</span>' +
+          level + '%' + (stale ? " · 离线（最后上报）" : (charging ? " ⚡充电中" : "")) + '</span>' +
       '</div>' +
       '<div style="height:5px;border-radius:9999px;background:rgba(148,163,184,.2);overflow:hidden;margin-top:2px">' +
         '<div style="height:100%;border-radius:9999px;background:' + color + ';width:' + level + '%;transition:width .6s"></div>' +
       '</div>' +
       '<span class="text-[11px] text-muted-foreground" data-cpu-battery-time>' +
-        (battState.updatedText || "") + '</span>';
+        (battState.ts ? new Date(battState.ts).toLocaleString() : "上报时间未知") + '</span>';
 
-    window.__battSig = sig;
+    badge.setAttribute("data-battery-signature", sig);
   }
 
   function fetchBattery() {
+    renderBattery();
     var uuid = currentUuid();
     if (!uuid) return;
     fetch(BATT_API + "?uuid=" + encodeURIComponent(uuid), { credentials: "same-origin", cache: "no-store" })
       .then(function (r) { return r.json(); })
       .then(function (j) {
-        if (j && j.battery && j.battery[uuid]) {
-          var b = j.battery[uuid];
-          battState = { level: b.level, charging: b.charging, updatedText: b.updatedText || "" };
-          renderBattery();
-        }
+        if (currentUuid() !== uuid) return;
+        var b = j && j.battery && j.battery[uuid];
+        battState = b ? { level: b.level, charging: b.charging, ts: b.ts } : null;
+        renderBattery();
       })
       .catch(function () {});
   }
@@ -829,7 +868,7 @@ function load() {
       return json(res, 403, { error: "上报密钥错误" });
     }
     let level = Number(body.level);
-    if (!isFinite(level)) return json(res, 400, { error: "level 必须是数字" });
+    if (body.level == null || body.level === "" || typeof body.level === "boolean" || !isFinite(level)) return json(res, 400, { error: "level 必须是数字" });
     level = Math.max(0, Math.min(100, Math.round(level)));
     const charging = body.charging === true || body.charging === 1 || body.charging === "1";
     const now = new Date();

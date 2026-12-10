@@ -11,7 +11,7 @@
     "en": "Merged: per-server CPU model/tier/label override, custom benchmark links, POST-reported battery badge, and standalone CPU temperature chart (with modified agent)."
   },
   "author": "custom",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "komari": ">=1.6.2",
   "entry": "script.js",
   "permissions": {
