@@ -6,7 +6,7 @@
 
 - Linux 自动读取 CPU/SoC 温度，借用 GPU 的 `CPU_Temp` 设备通道上报。
 - 面板安装 [监控增强插件](plugin/suite/说明.md)，提供独立温度显示、型号覆盖、分级、跑分链接和电量徽章。
-- **电量徽章由独立脚本 POST 上报；Agent 电量采集默认关闭。** 可选 `--battery` 仅发送备用 `Battery` 指标。
+- **电量徽章由 Agent 的 `Battery` 指标驱动；Agent 默认开启电量采集。** 不再需要独立 POST 或定时脚本；可用 `--battery=false` 显式关闭。
 - 自动更新默认关闭，更新源、安装源改为本仓库。安装器支持 `--install-binary` 安装本地编译文件。
 - 环境变量布尔值支持显式 `false`，可覆盖命令行/默认的 `true`；JSON 配置仍具有最高优先级。
 

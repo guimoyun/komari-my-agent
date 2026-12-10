@@ -9,8 +9,8 @@ import (
 )
 
 func TestCustomDefaultsAndConfig(t *testing.T) {
-	if RootCmd.Flag("battery").DefValue != "false" {
-		t.Fatal("battery must be opt-in")
+	if RootCmd.Flag("battery").DefValue != "true" {
+		t.Fatal("battery must be enabled by default")
 	}
 	if RootCmd.Flag("disable-auto-update").DefValue != "true" {
 		t.Fatal("custom builds must disable automatic updates by default")

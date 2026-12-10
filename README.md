@@ -1,16 +1,16 @@
 # Komari Agent 自用改造版
 
-Linux CPU/SoC 温度采集 + Komari 面板监控增强插件。**电量徽章继续由独立脚本 POST 上报，Agent 电量采集默认关闭。**
+Linux CPU/SoC 温度、电量采集 + Komari 面板监控增强插件。Agent 默认采集电量，合并面板插件直接从 Agent 指标显示电量，不再需要独立电量脚本。
 
 ## 下载与入口
 
 | 组件 | 当前正式版 | 下载 |
 | --- | --- | --- |
-| **Agent v1.0.4** | [![Latest Agent release](https://img.shields.io/github/v/release/guimoyun/komari-my-agent?label=Agent&sort=semver)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [全部系统和架构](https://github.com/guimoyun/komari-my-agent/releases/latest) |
+| **Agent v1.0.5** | [![Latest Agent release](https://img.shields.io/github/v/release/guimoyun/komari-my-agent?label=Agent&sort=semver)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [全部系统和架构](https://github.com/guimoyun/komari-my-agent/releases/latest) |
 | **UFI Tools 助手 v1.1-opt** | Linux 独立助手 | [下载 JS](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-agent-helper-v1.1-opt.js) · [使用说明](ufi-tools/README.md) |
-| **面板插件 v3.0.5** | [![Plugin v3.0.5](https://img.shields.io/badge/plugin-v3.0.5-blue)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [下载插件 ZIP](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-monitor-suite-v3.0.5.zip) |
+| **面板插件 v3.0.7** | [![Plugin v3.0.7](https://img.shields.io/badge/plugin-v3.0.7-blue)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [下载插件 ZIP](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-monitor-suite-v3.0.7.zip) |
 
-Agent v1.0.4、UFI Tools 助手 v1.1-opt 和 Komari 面板插件 v3.0.5 在同一仓库和 Release 中发布。UFI 助手是用户提供的 UFI Tools JavaScript 插件 v1.1-opt，按原文件发布，**不是 Komari 面板插件**。Agent 版本以 GitHub Release 标签为准，标签会写入二进制并由 `--version` 显示；Snapshot 构建显示其 Snapshot 标签，并只跟踪最新 Snapshot。面板插件和 UFI 助手保留各自独立版本号，都会随 Agent Release 一并发布。
+Agent v1.0.5、UFI Tools 助手 v1.1-opt 和 Komari 面板插件 v3.0.7 在同一仓库和 Release 中发布。UFI 助手是用户提供的 UFI Tools JavaScript 插件 v1.1-opt，按原文件发布，**不是 Komari 面板插件**。Agent 版本以 GitHub Release 标签为准，标签会写入二进制并由 `--version` 显示；Snapshot 构建显示其 Snapshot 标签，并只跟踪最新 Snapshot。面板插件和 UFI 助手保留各自独立版本号，都会随 Agent Release 一并发布。
 
 - [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
 - [UFI Tools 助手说明](ufi-tools/README.md)：Linux 安装、更新按钮、电池显示和权限说明。
@@ -22,9 +22,9 @@ Agent v1.0.4、UFI Tools 助手 v1.1-opt 和 Komari 面板插件 v3.0.5 在同�
 | 数据 | 设备端 | 面板端 |
 | --- | --- | --- |
 | CPU 温度 | 本仓库 Agent 自动采集，以 `CPU_Temp` 假 GPU 设备上报 | 合并插件读取历史指标，显示独立温度曲线 |
-| 电量、充电状态 | 现有独立脚本 POST 到 `/api/cpu-model/battery` | 合并插件显示电量徽章，超过 3 分钟无上报视为离线 |
+| 电量 | Agent 默认上报 `Battery` 指标 | 合并插件读取指标并显示电量徽章，超过 3 分钟无上报视为离线 |
 
-**已经安装 Agent 和插件、且电量脚本正常运行的设备，无需开启 `--battery`，无需重新配置电量脚本。** 插件不会把 Agent 的 `Battery` 指标转换为电量徽章。
+**不再安装或运行电量 POST/定时脚本。** 新版 Agent 默认开启电量指标，插件会自动从 Agent 的 `Battery` 指标显示电量；旧版 Agent 请更新二进制或启动时显式加入 `--battery`。
 
 ## 自动编译、Release 和容器镜像
 
@@ -81,17 +81,17 @@ Windows（管理员 PowerShell）：
 ## 默认值与更新
 
 - CPU 温度采集在 Linux 自动启用，不需要 `--gpu`。非 Linux 不采集自定义温度和电量。
-- Agent 电量采集默认关闭；日常电量显示使用独立脚本。
+- Agent 电量采集默认开启；可用 `--battery=false`、`AGENT_ENABLE_BATTERY=false` 或 JSON 的 `"enable_battery": false` 关闭。
 - 自动更新默认关闭，避免自编译版本被替换；更新源仅指向本仓库。开启后 Agent 跟踪最新正式 SemVer Release，Snapshot 构建跟踪最新 Snapshot。
 - 旧 JSON 配置若有 `"disable_auto_update": false`，会覆盖新的默认值；建议改为 `true`。
 - 确认本仓库已经发布匹配版本和平台的 Release 后，才可用 `--disable-auto-update=false` 或 `AGENT_DISABLE_AUTO_UPDATE=false` 显式开启更新。普通源码构建可能没有可解析的发布版本号，建议手动更新。
 
 | 功能 | 命令行 | 环境变量 | JSON |
 | --- | --- | --- | --- |
-| 可选电量指标 | `--battery` | `AGENT_ENABLE_BATTERY=true` | `"enable_battery": true` |
+| 电量指标（默认开启） | `--battery` / `--battery=false` | `AGENT_ENABLE_BATTERY=true/false` | `"enable_battery": true/false` |
 | 禁用自动更新（默认） | `--disable-auto-update` | `AGENT_DISABLE_AUTO_UPDATE=true` | `"disable_auto_update": true` |
 
-可选电量指标仅作为 `device_name=Battery` 的 GPU 数据发送，支持真实 0%，读不到时不发送；不包含充电状态。它不驱动插件电量徽章。独立脚本方案见 [电量说明](docs/Agent电量采集-说明.md)。
+电量作为 `device_name=Battery` 的 GPU 数据发送，支持真实 0%，读不到时不发送；当前指标不包含充电状态。合并插件直接读取该指标生成电量徽章。旧版独立脚本仅保留在历史文档中，不再是当前部署方式。
 
 ## 温度读数说明
 
@@ -102,7 +102,7 @@ Linux 优先读取 CPU 封装或芯片温度，同优先级多个传感器取最
 ## 验证与排查
 
 - 温度：打开设备详情页确认独立温度图表有值；无电池设备不影响温度上报。
-- 电量：后台「CPU 型号 → 电量显示」检查脚本上报时间、UUID 和状态。没有上报时检查脚本，不要靠开启 Agent 电量采集解决。
+- 电量：后台「CPU 型号 → 电量显示」检查 Agent 指标时间、UUID 和状态。没有数据时确认 Agent 已更新并未使用 `--battery=false`。
 - 插件入口：面板管理后台的插件管理中安装 ZIP 并启用；若后台根本没有插件管理，核对面板版本及其插件支持。
 - 主题：前端徽章注入适配仓库备份的 Glassmorphism 主题结构；其他主题不保证相同展示效果。
 

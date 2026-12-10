@@ -152,7 +152,7 @@ func GenerateReport() []byte {
 	if cpuTemp := unit.CPUTemperature(); cpuTemp > 0 {
 		virtualDevs = append(virtualDevs, gpuDeviceReport{Name: "CPU_Temp", Temperature: cpuTemp})
 	}
-	// 电量徽章由独立脚本 POST 上报；仅显式启用时采集备用 GPU 指标。
+	// 合并插件直接读取 Agent 的 Battery 指标；默认开启，可用 --battery=false 关闭。
 	if flags.EnableBattery {
 		if batt := unit.BatteryLevel(); batt >= 0 {
 			virtualDevs = append(virtualDevs, gpuDeviceReport{Name: "Battery", Temperature: batt})

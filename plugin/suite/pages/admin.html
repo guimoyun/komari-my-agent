@@ -173,28 +173,10 @@
 
     <!-- ============ 面板三：电量显示 ============ -->
     <div class="pane" id="pane-battery">
-      <p class="hint">本插件的电量徽章使用独立脚本上报，Agent 电量采集默认关闭。在设备上跑一个定时脚本，把电量 POST 到下方接口，前台「硬件信息 → GPU」旁即可实时显示。设备状态每 15 秒自动刷新；超过 3 分钟未上报视为离线。</p>
-
-      <div class="row" style="margin-bottom:12px">
-        <label>上报密钥（可选，留空则不校验；设置后设备脚本需带 token）</label>
-        <div style="display:flex;gap:8px;align-items:center">
-          <input type="text" id="battToken" placeholder="留空 = 不校验" style="flex:1">
-          <button class="sm" id="btnSaveToken">保存密钥</button>
-        </div>
-        <span class="hint" style="display:block;margin-top:4px">设置密钥可防止他人伪造电量数据。修改后同步更新设备脚本里的 TOKEN。</span>
-      </div>
-
-      <div class="row" style="margin-bottom:12px">
-        <label>上报接口（POST，设备脚本调用这个地址）</label>
-        <div style="display:flex;gap:8px;align-items:center">
-          <input type="text" id="battEndpoint" readonly style="flex:1;font-family:ui-monospace,monospace;font-size:12px" onclick="this.select()">
-          <button class="sm" id="btnCopyEndpoint">复制</button>
-        </div>
-        <span class="hint" style="display:block;margin-top:4px">请求体：<code>{"uuid":"设备UUID","level":68,"charging":false,"token":"可选密钥"}</code></span>
-      </div>
+      <p class="hint">电量由 Agent 的 <code>--battery</code> 采集并随 Agent 指标上报，插件直接读取并显示，不需要额外的电量脚本、令牌或定时任务。设备最近 3 分钟没有新的 Agent 电量指标时显示为离线。</p>
 
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <strong style="font-size:13px">设备电量状态</strong>
+        <strong style="font-size:13px">Agent 电量状态</strong>
         <button class="sm" id="btnRefreshBatt">立即刷新</button>
       </div>
       <div style="overflow-x:auto">
@@ -205,31 +187,9 @@
             <th style="padding:6px 8px">电量</th>
             <th style="padding:6px 8px">在线状态</th>
             <th style="padding:6px 8px">更新时间</th>
-            <th style="padding:6px 8px">操作</th>
           </tr></thead>
-          <tbody id="battBody"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody>
+          <tbody id="battBody"><tr><td colspan="5" class="empty">加载中…</td></tr></tbody>
         </table>
-      </div>
-
-      <div style="margin-top:20px;border-top:1px solid rgba(128,128,128,.2);padding-top:16px">
-        <strong style="font-size:13px">生成设备上报脚本</strong>
-        <p class="hint">从上方设备列表点「生成脚本」，复制内容到对应 Android 设备的 Termux 中执行一次，即每分钟自动上报。</p>
-        <div class="row">
-          <label>目标服务器（UUID）</label>
-          <select id="battScriptUuid" style="width:100%"></select>
-        </div>
-        <div class="row">
-          <label>获取电量方式</label>
-          <select id="battScriptMode" style="width:100%">
-            <option value="dumpsys">dumpsys battery（推荐，Termux 无需 root）</option>
-            <option value="sysfs">/sys/class/power_supply（部分设备需 root）</option>
-          </select>
-        </div>
-        <div class="btns" style="margin-top:8px"><button class="sm" id="btnGenScript">生成脚本</button></div>
-        <div class="row" style="margin-top:10px">
-          <label>脚本内容（点文本框全选复制）</label>
-          <textarea id="battScript" readonly rows="12" style="width:100%;font-family:ui-monospace,monospace;font-size:12px;resize:vertical" onclick="this.select()"></textarea>
-        </div>
       </div>
       <div class="msg" id="battMsg"></div>
     </div>
@@ -245,7 +205,6 @@
   var API_BENCH = "/api/cpu-model/bench-config";
   var API_RATING = "/api/cpu-model/rating";
   var API_BATT_ADMIN = "/api/cpu-model/battery-admin";
-  var BATT_TOKEN = "";
 
   var SITE_LABELS = {
     passmark: "PassMark",
@@ -505,124 +464,49 @@
       .catch(function (e) { setMsg("benchMsg", "保存失败：" + e.message, "err"); });
   });
 
-  /* ---------- 面板三：电量显示 ---------- */
+  /* ---------- 面板三：Agent 电量显示 ---------- */
   var battData = {};
-  function battColor(level, charging) {
-    if (charging) return "#22c55e";
+  function battColor(level) {
     if (level <= 15) return "#ef4444";
     if (level <= 35) return "#f59e0b";
     return "#22c55e";
   }
   function renderBatt() {
     var body = $("battBody");
-    if (!nodes.length) { body.innerHTML = '<tr><td colspan="6" class="empty">无服务器</td></tr>'; return; }
+    if (!nodes.length) { body.innerHTML = '<tr><td colspan="5" class="empty">无服务器</td></tr>'; return; }
     var h = "";
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
       var b = battData[n.uuid];
-      var lvl = b && typeof b.level === "number" ? b.level : null;
-      var charging = b && !!b.charging;
-      var color = lvl == null ? "#888" : battColor(lvl, charging);
+      var lvl = b && typeof b.level === "number" ? Math.max(0, Math.min(100, Math.round(b.level))) : null;
+      var color = lvl == null ? "#888" : battColor(lvl);
       var bar = lvl == null ? "" :
         '<div style="height:5px;border-radius:9999px;background:rgba(148,163,184,.2);width:80px;overflow:hidden;display:inline-block;vertical-align:middle;margin-left:6px">' +
           '<div style="height:100%;background:' + color + ';width:' + lvl + '%"></div></div>';
-      var lvlText = lvl == null ? '<span style="color:#888">未上报</span>' :
+      var lvlText = lvl == null ? '<span style="color:#888">未采集</span>' :
         '<span style="color:' + color + ';font-weight:600">' + lvl + '%</span>' + bar;
-      // 在线判定：3 分钟内有上报 = 在线
       var online = !!(b && b.ts && (battNow - b.ts) <= 180000);
-      var chargeTxt = charging ? " · 充电中" : "";
-      var status = (lvl == null) ? '<span style="color:#888">未上报</span>' :
-        (online ? '<span style="color:#22c55e">● 在线</span>' : '<span style="color:#ef4444">● 离线</span>') + chargeTxt;
-      var upd = b && b.updatedText ? esc(b.updatedText) : (b && b.ts ? new Date(b.ts).toLocaleString() : "-");
+      var status = lvl == null ? '<span style="color:#888">未采集</span>' :
+        (online ? '<span style="color:#22c55e">● 在线</span>' : '<span style="color:#ef4444">● 离线</span>');
+      var upd = b && b.ts ? new Date(b.ts).toLocaleString() : "-";
       h += "<tr style=\"border-bottom:1px solid rgba(128,128,128,.15)\">" +
         "<td style=\"padding:6px 8px\">" + esc(n.name) + "</td>" +
         "<td style=\"padding:6px 8px;font-family:ui-monospace,monospace;font-size:11px;overflow-wrap:anywhere;max-width:180px\">" + esc(n.uuid) + "</td>" +
         "<td style=\"padding:6px 8px\">" + lvlText + "</td>" +
         "<td style=\"padding:6px 8px\">" + status + "</td>" +
-        "<td style=\"padding:6px 8px;white-space:nowrap\">" + upd + "</td>" +
-        "<td style=\"padding:6px 8px\"><button class=\"sm batt-gen\" data-uuid=\"" + esc(n.uuid) + "\">生成脚本</button> " +
-          (lvl == null ? "" : '<button class="sm batt-clear" data-uuid="' + esc(n.uuid) + '">清除</button>') +
-        "</td></tr>";
+        "<td style=\"padding:6px 8px;white-space:nowrap\">" + esc(upd) + "</td></tr>";
     }
     body.innerHTML = h;
-    // 绑定生成脚本按钮
-    body.querySelectorAll(".batt-gen").forEach(function (btn) {
-      btn.addEventListener("click", function () { genScript(this.getAttribute("data-uuid")); });
-    });
-    body.querySelectorAll(".batt-clear").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var u = this.getAttribute("data-uuid");
-        api(API_BATT_ADMIN, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "clear", uuid: u }) })
-          .then(function () { loadBatt(); });
-      });
-    });
-    // 脚本目标下拉
-    var sel = $("battScriptUuid"), cur = sel.value;
-    var op = "";
-    for (var j = 0; j < nodes.length; j++) op += '<option value="' + esc(nodes[j].uuid) + '">' + esc(nodes[j].name) + '</option>';
-    sel.innerHTML = op;
-    if (cur) sel.value = cur;
   }
   var battNow = Date.now();
   function loadBatt() {
     return api(API_BATT_ADMIN).then(function (r) {
       battData = r.battery || {};
-      BATT_TOKEN = r.token || "";
       battNow = r.now || Date.now();
-      $("battToken").value = BATT_TOKEN;
-      $("battEndpoint").value = location.origin + "/api/cpu-model/battery";
       renderBatt();
     }).catch(function (e) { setMsg("battMsg", "加载失败：" + e.message, "err"); });
   }
-  function genScript(uuid) {
-    var mode = $("battScriptMode").value;
-    var getLevel, getCharging;
-    if (mode === "sysfs") {
-      getLevel = 'cat /sys/class/power_supply/battery/capacity 2>/dev/null';
-      getCharging = 'grep -q "Charging" /sys/class/power_supply/battery/status 2>/dev/null && echo 1 || echo 0';
-    } else {
-      getLevel = 'dumpsys battery 2>/dev/null | awk -F: \'/level:/{gsub(/[^0-9]/,"",$2);print $2;exit}\'';
-      getCharging = 'dumpsys battery 2>/dev/null | awk -F: \'/status:/{gsub(/ /,"",$2);print ($2==2?"1":"0");exit}\'';
-    }
-    var tokenLine = BATT_TOKEN ? '\nTOKEN="' + BATT_TOKEN + '"' : '';
-    var tokenField = BATT_TOKEN ? ',\\"token\\":\\"$TOKEN\\"' : '';
-    var script = '#!/bin/sh\n' +
-      '# Komari 电量上报脚本（在 Android 设备的 Termux 中运行）\n' +
-      '# 用法：保存为 report_batt.sh，chmod +x，先手动运行一次测试，再设 cron 每分钟执行\n' +
-      'UUID="' + uuid + '"' + tokenLine + '\n' +
-      'API="' + location.origin + '/api/cpu-model/battery"\n' +
-      '\n' +
-      'LEVEL=$(' + getLevel + ')\n' +
-      'CHARGING=$(' + getCharging + ')\n' +
-      '[ -z "$LEVEL" ] && exit 0\n' +
-      'curl -s -X POST "$API" -H "Content-Type: application/json" \\\n' +
-      '  -d "{\\"uuid\\":\\"$UUID\\",\\"level\\":$LEVEL,\\"charging\\":$CHARGING' + tokenField + '}"\n' +
-      '\n' +
-      '# 设置定时（Termux 内）：\n' +
-      '#   pkg install termux-cron && cron\n' +
-      '#   追加一行：* * * * * /path/to/report_batt.sh >>/dev/null 2>&1\n';
-    $("battScript").value = script;
-    $("battScriptUuid").value = uuid;
-    setMsg("battMsg", "已生成脚本，复制上方内容", "ok");
-  }
-  $("btnSaveToken").addEventListener("click", function () {
-    var t = $("battToken").value.trim();
-    api(API_BATT_ADMIN, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: t }) })
-      .then(function () { setMsg("battMsg", "密钥已保存", "ok"); loadBatt(); })
-      .catch(function (e) { setMsg("battMsg", "保存失败：" + e.message, "err"); });
-  });
   $("btnRefreshBatt").addEventListener("click", function () { loadBatt(); });
-  $("btnGenScript").addEventListener("click", function () { genScript($("battScriptUuid").value); });
-  $("btnCopyEndpoint").addEventListener("click", function () {
-    var inp = $("battEndpoint");
-    try {
-      inp.select();
-      document.execCommand("copy");
-      setMsg("battMsg", "上报接口地址已复制", "ok");
-    } catch (e) {
-      setMsg("battMsg", "复制失败，请手动选择文本框复制", "err");
-    }
-  });
 
   /* ---------- 初始化 ---------- */
   function refreshAll() {

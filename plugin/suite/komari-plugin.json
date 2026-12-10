@@ -6,12 +6,12 @@
   },
   "short": "cpu-model-manager",
   "description": {
-    "zh_CN": "合并版：按服务器指定 CPU 型号/分级/标签、自定义跑分链接、GPU 旁显示 POST 上报的电量，并让主题独立显示 CPU 温度曲线（配合乙机 Agent）。",
-    "zh-CN": "合并版：按服务器指定 CPU 型号/分级/标签、自定义跑分链接、GPU 旁显示 POST 上报的电量，并让主题独立显示 CPU 温度曲线（配合乙机 Agent）。",
-    "en": "Merged: per-server CPU model/tier/label override, custom benchmark links, POST-reported battery badge, and standalone CPU temperature chart (with modified agent)."
+    "zh_CN": "合并版：按服务器指定 CPU 型号/分级/标签、自定义跑分链接、GPU 旁显示 Agent 上报的电量，并让主题独立显示 CPU 温度曲线（配合乙机 Agent）。",
+    "zh-CN": "合并版：按服务器指定 CPU 型号/分级/标签、自定义跑分链接、GPU 旁显示 Agent 上报的电量，并让主题独立显示 CPU 温度曲线（配合乙机 Agent）。",
+    "en": "Merged: per-server CPU model/tier/label override, custom benchmark links, Agent-reported battery badge, and standalone CPU temperature chart (with modified agent)."
   },
   "author": "custom",
-  "version": "3.0.5",
+  "version": "3.0.7",
   "komari": ">=1.6.2",
   "entry": "script.js",
   "permissions": {
