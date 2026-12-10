@@ -10,7 +10,13 @@ mkdir -p "$OUT"
 # dist is a generated-artifact directory; remove previous builds so a failed
 # target cannot leave a stale binary beside the new checksum manifest.
 rm -f "$OUT"/komari-agent-* "$OUT/SHA256SUMS.txt"
-VERSION=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo custom-dev)}
+if [ -z "${VERSION:-}" ]; then
+  if git diff-index --quiet HEAD --; then
+    VERSION=$(git describe --tags --exact-match HEAD 2>/dev/null || echo dev)
+  else
+    VERSION=dev
+  fi
+fi
 LDFLAGS="-s -w -X github.com/komari-monitor/komari-agent/update.CurrentVersion=${VERSION}"
 NAME="komari-agent"
 

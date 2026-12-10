@@ -70,9 +70,11 @@ func TestParseUpdateTarget(t *testing.T) {
 		{"1.2.3+build.1", targetExact, "1.2.3+build.1", "", true},
 		{"snapshot", targetSnapshotLatest, "", "", true},
 		{"Snapshot-2609231430", targetSnapshotExact, "", "Snapshot-2609231430", true},
+		{"Snapshot-20261210193314-9ecc656", targetSnapshotExact, "", "Snapshot-20261210193314-9ecc656", true},
 		{"", 0, "", "", false},
 		{"one.two.*", 0, "", "", false},
 		{"Snapshot-", 0, "", "", false},
+		{"Snapshot-20261210193314-invalid", 0, "", "", false},
 	}
 
 	for _, tt := range tests {
@@ -191,33 +193,25 @@ func TestSelectStableTargetExcludesUnrequestedPrerelease(t *testing.T) {
 func TestStableNeedsUpdate(t *testing.T) {
 	current := semver.MustParse("1.2.9")
 	tests := []struct {
-		name     string
-		latest   string
-		target   string
-		autoLine bool
-		want     bool
+		name   string
+		latest string
+		target string
+		want   bool
 	}{
-		{"automatic newer patch", "1.2.10", "", true, true},
-		{"automatic never downgrades", "1.2.8", "", true, false},
-		{"automatic stays on current line", "1.3.0", "", true, false},
-		{"latest never downgrades", "1.2.8", "latest", false, false},
-		{"explicit line switch", "1.1.9", "1.1.*", false, true},
-		{"exact target can roll back", "1.2.8", "1.2.8", false, true},
-		{"same exact target is a no-op", "1.2.9", "1.2.9", false, false},
-		{"exact build metadata is significant", "1.2.9+build.1", "1.2.9+build.1", false, true},
-		{"range in same line never downgrades", "1.2.8", "1.2.*", false, false},
+		{"automatic follows latest release", "1.3.0", "latest", true},
+		{"automatic follows higher latest release", "2.0.0", "latest", true},
+		{"automatic never downgrades", "1.2.8", "latest", false},
+		{"explicit line switch", "1.1.9", "1.1.*", true},
+		{"exact target can roll back", "1.2.8", "1.2.8", true},
+		{"same exact target is a no-op", "1.2.9", "1.2.9", false},
+		{"exact build metadata is significant", "1.2.9+build.1", "1.2.9+build.1", true},
+		{"range in same line never downgrades", "1.2.8", "1.2.*", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var target updateTarget
-			if tt.autoLine {
-				target = updateTarget{kind: targetCurrentLine, version: current}
-			} else {
-				var err error
-				target, err = parseUpdateTarget(tt.target)
-				if err != nil {
-					t.Fatal(err)
-				}
+			target, err := parseUpdateTarget(tt.target)
+			if err != nil {
+				t.Fatal(err)
 			}
 			latest := semver.MustParse(tt.latest)
 			if got := stableNeedsUpdate(&current, latest, target); got != tt.want {
@@ -304,23 +298,23 @@ func TestSelectLatestSnapshotReleaseNoMatch(t *testing.T) {
 func TestSelectExactSnapshotRelease(t *testing.T) {
 	assetName := "komari-agent-linux-amd64"
 	releases := []githubRelease{
-		testRelease("Snapshot-2609231200", true, false, time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC), assetName),
-		testRelease("Snapshot-2609231300", true, false, time.Date(2026, 9, 23, 13, 0, 0, 0, time.UTC), assetName),
+		testRelease("Snapshot-20261210193314-9ecc656", true, false, time.Date(2026, 12, 10, 19, 33, 14, 0, time.UTC), assetName),
+		testRelease("Snapshot-20261210193415-9ecc657", true, false, time.Date(2026, 12, 10, 19, 34, 15, 0, time.UTC), assetName),
 	}
 
-	got, ok := selectLatestSnapshotRelease(releases, assetName, "Snapshot-2609231200")
-	if !ok || got.TagName != "Snapshot-2609231200" {
+	got, ok := selectLatestSnapshotRelease(releases, assetName, "Snapshot-20261210193314-9ecc656")
+	if !ok || got.TagName != "Snapshot-20261210193314-9ecc656" {
 		t.Fatalf("selectLatestSnapshotRelease() = %q, want exact requested snapshot", got.TagName)
 	}
 }
 
 func TestSnapshotNeedsUpdate(t *testing.T) {
-	latest := releaseCandidate{TagName: "Snapshot-2607061200"}
+	latest := releaseCandidate{TagName: "Snapshot-20261210193314-9ecc656"}
 
-	if snapshotNeedsUpdate("Snapshot-2607061200", latest) {
+	if snapshotNeedsUpdate("Snapshot-20261210193314-9ecc656", latest) {
 		t.Errorf("snapshotNeedsUpdate() should be false for the current snapshot tag")
 	}
-	if !snapshotNeedsUpdate("Snapshot-2607061100", latest) {
+	if !snapshotNeedsUpdate("Snapshot-20261210193313-9ecc655", latest) {
 		t.Errorf("snapshotNeedsUpdate() should be true for an older snapshot tag")
 	}
 }
@@ -345,7 +339,7 @@ func TestStableUpdateReturnsRestartRequired(t *testing.T) {
 		},
 	}
 
-	target := updateTarget{kind: targetCurrentLine, version: current}
+	target := updateTarget{kind: targetStableLatest, input: "latest"}
 	if err := checkAndUpdateStable(&current, target, deps); !errors.Is(err, ErrRestartRequired) {
 		t.Fatalf("checkAndUpdateStable() error = %v, want ErrRestartRequired", err)
 	}
@@ -369,7 +363,7 @@ func TestStableUpdateSkipsWhenUpToDate(t *testing.T) {
 		},
 	}
 
-	target := updateTarget{kind: targetCurrentLine, version: current}
+	target := updateTarget{kind: targetStableLatest, input: "latest"}
 	if err := checkAndUpdateStable(&current, target, deps); err != nil {
 		t.Fatalf("checkAndUpdateStable() error = %v, want nil", err)
 	}
@@ -450,6 +444,33 @@ func TestRunUpdateCheckSkipsInContainer(t *testing.T) {
 
 	if err := runUpdateCheck(deps); err != nil {
 		t.Fatalf("runUpdateCheck() error = %v, want nil", err)
+	}
+}
+
+func TestRunUpdateCheckFollowsLatestStableRelease(t *testing.T) {
+	oldVersion := CurrentVersion
+	CurrentVersion = "v1.0.0"
+	t.Cleanup(func() { CurrentVersion = oldVersion })
+
+	assetName := expectedAssetName(runtime.GOOS, runtime.GOARCH)
+	release := testRelease("v1.1.0", false, false, time.Now(), assetName)
+	installed := ""
+	deps := updateDeps{
+		list: func(string, string) ([]githubRelease, error) {
+			return []githubRelease{release}, nil
+		},
+		isContainer: func() bool { return false },
+		install: func(candidate releaseCandidate) error {
+			installed = candidate.TagName
+			return ErrRestartRequired
+		},
+	}
+
+	if err := runUpdateCheck(deps); !errors.Is(err, ErrRestartRequired) {
+		t.Fatalf("runUpdateCheck() error = %v, want ErrRestartRequired", err)
+	}
+	if installed != "v1.1.0" {
+		t.Fatalf("installed tag = %q, want latest stable release v1.1.0", installed)
 	}
 }
 

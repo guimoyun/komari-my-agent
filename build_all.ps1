@@ -13,9 +13,13 @@ $archList = @('amd64', 'arm64', '386', 'arm', 'loong64')
 $buildDir = Join-Path -Path (Get-Location) -ChildPath 'build'
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
-# Detect version from git tags or fallback to dev
-$version = (git describe --tags --abbrev=0 2>$null)
-if (-not $version) { $version = 'dev' }
+# Use a tag only for a clean checkout directly at that tag.
+$version = 'dev'
+git diff-index --quiet HEAD --
+if ($LASTEXITCODE -eq 0) {
+    $tag = (git describe --tags --exact-match HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $tag) { $version = $tag.Trim() }
+}
 $version = $version.Trim()
 
 # Check go exists

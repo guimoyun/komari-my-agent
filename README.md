@@ -4,7 +4,13 @@ Linux CPU/SoC 温度采集 + Komari 面板监控增强插件。**电量徽章继
 
 ## 下载与入口
 
-- [监控增强插件 v3.0.5](plugin/suite/komari-monitor-suite-v3.0.5.zip)：面板端安装，提供型号、分级、跑分链接、电量徽章、温度曲线。
+| 组件 | 当前正式版 | 下载 |
+| --- | --- | --- |
+| Agent | [![Latest Agent release](https://img.shields.io/github/v/release/guimoyun/komari-my-agent?label=Agent&sort=semver)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [全部系统和架构](https://github.com/guimoyun/komari-my-agent/releases/latest) |
+| **面板插件 v3.0.5** | [![Plugin v3.0.5](https://img.shields.io/badge/plugin-v3.0.5-blue)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [下载插件 ZIP](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-monitor-suite-v3.0.5.zip) |
+
+Agent 版本以 GitHub Release 标签为准，标签会写入二进制并由 `--version` 显示；安装器下载该 Release 的平台文件，自动更新也检查同一仓库的正式 Release。Snapshot 构建显示其 Snapshot 标签，并只跟踪最新 Snapshot。插件有独立版本号，插件 ZIP 与校验和会随 Agent Release 一并发布。
+
 - [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
 - Agent 源码位于仓库根目录；二进制需自行编译。只有本仓库发布 Release 后，在线安装才可用。
 - [上游参数说明](readme.md) / [改造版说明](README-CUSTOM.md)。
@@ -22,9 +28,9 @@ Linux CPU/SoC 温度采集 + Komari 面板监控增强插件。**电量徽章继
 
 GitHub Actions 在 `main` 推送、`v*` 标签和手动触发时运行检查并构建全部 18 个 Agent 目标。PR 只检查和编译，不发布。`main` 自动创建 `Snapshot-时间-提交` 预发布，`v*` 标签创建正式 Release；二进制、插件 ZIP 和两份 SHA256 清单作为附件发布，Actions 产物保留 14 天。
 
-没有正式 Release 时，在线安装需使用 `--install-version snapshot`；默认安装仅查找正式 Release。发布工作流使用仓库自带的 `GITHUB_TOKEN`，无需把个人令牌保存为 Secret。仓库必须启用 Actions，并允许 Actions 发布 GHCR 包。
+安装器默认下载最新正式 Release；`--install-version snapshot` 可安装最新 Snapshot。Agent 自动更新检查最新正式 SemVer Release，并且只安装比当前版本新的发布；Snapshot Agent 只检查 Snapshot。Release 标签、二进制显示的版本、下载目录和更新检测都使用同一个标签。发布工作流使用仓库自带的 `GITHUB_TOKEN`，无需把个人令牌保存为 Secret。仓库必须启用 Actions，并允许 Actions 发布 GHCR 包。
 
-镜像地址：`ghcr.io/guimoyun/komari-my-agent:latest`。同时提供快照/版本号与提交标签，支持 Linux amd64、arm64、arm/v7 和 386。GHCR 包首次生成后，如需匿名拉取，请在 GitHub Packages 中将该包设为 Public。
+镜像地址：`ghcr.io/guimoyun/komari-my-agent:latest` 跟随最新正式版，`:snapshot` 跟随 main 快照，预发布版有 `:prerelease` 标签；每次构建也发布版本号和提交标签。支持 Linux amd64、arm64、arm/v7 和 386。GHCR 包首次生成后，如需匿名拉取，请在 GitHub Packages 中将该包设为 Public。
 
 ```sh
 docker run -d --name komari-agent --restart unless-stopped \
@@ -49,7 +55,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o komari-agent-linux-a
 bash build_custom.sh
 ```
 
-`build_custom.sh` 输出 `komari-agent-<系统>-<架构>`，与安装器和更新器使用的 Release 文件名一致；任一构建失败会返回非零状态并保留错误输出。旧的 `komari-agent-custom-*` 文件名不再使用。
+`build_custom.sh` 输出 `komari-agent-<系统>-<架构>`，与安装器和更新器使用的 Release 文件名一致；任一构建失败会返回非零状态并保留错误输出。CI 显式传入 Release 标签，其他本地构建只有在干净且 HEAD 正好指向标签时才继承该标签，否则显示 `dev`。旧的 `komari-agent-custom-*` 文件名不再使用。
 
 ## 安装与已有部署升级
 
@@ -74,7 +80,7 @@ Windows（管理员 PowerShell）：
 
 - CPU 温度采集在 Linux 自动启用，不需要 `--gpu`。非 Linux 不采集自定义温度和电量。
 - Agent 电量采集默认关闭；日常电量显示使用独立脚本。
-- 自动更新默认关闭，避免自编译版本被替换；更新源仅指向本仓库。
+- 自动更新默认关闭，避免自编译版本被替换；更新源仅指向本仓库。开启后 Agent 跟踪最新正式 SemVer Release，Snapshot 构建跟踪最新 Snapshot。
 - 旧 JSON 配置若有 `"disable_auto_update": false`，会覆盖新的默认值；建议改为 `true`。
 - 确认本仓库已经发布匹配版本和平台的 Release 后，才可用 `--disable-auto-update=false` 或 `AGENT_DISABLE_AUTO_UPDATE=false` 显式开启更新。普通源码构建可能没有可解析的发布版本号，建议手动更新。
 

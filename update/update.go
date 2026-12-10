@@ -27,7 +27,7 @@ import (
 var ErrRestartRequired = errors.New("update installed; restart required")
 
 var (
-	CurrentVersion string = "0.0.1"
+	CurrentVersion string = "dev"
 	Repo           string = "guimoyun/komari-my-agent"
 )
 
@@ -70,7 +70,6 @@ const (
 	targetExact
 	targetSnapshotLatest
 	targetSnapshotExact
-	targetCurrentLine
 )
 
 type updateTarget struct {
@@ -162,12 +161,16 @@ func parseUpdateTarget(input string) (updateTarget, error) {
 	}
 
 	if strings.HasPrefix(input, snapshotVersionPrefix) {
-		timestamp := strings.TrimPrefix(input, snapshotVersionPrefix)
-		if len(timestamp) != 10 {
+		parts := strings.Split(strings.TrimPrefix(input, snapshotVersionPrefix), "-")
+		timestamp := parts[0]
+		if len(timestamp) != 10 && len(timestamp) != 14 {
 			return updateTarget{}, fmt.Errorf("invalid snapshot target %q", input)
 		}
 		if _, err := strconv.ParseUint(timestamp, 10, 64); err != nil {
 			return updateTarget{}, fmt.Errorf("invalid snapshot target %q: %w", input, err)
+		}
+		if len(parts) > 2 || (len(parts) == 2 && (len(parts[1]) != 7 || strings.Trim(parts[1], "0123456789abcdefABCDEF") != "")) {
+			return updateTarget{}, fmt.Errorf("invalid snapshot target %q", input)
 		}
 		target.kind = targetSnapshotExact
 		target.tag = input
@@ -269,8 +272,6 @@ func (target updateTarget) matches(version semver.Version) bool {
 	switch target.kind {
 	case targetStableLatest:
 		return true
-	case targetCurrentLine:
-		return target.version.Major == version.Major && target.version.Minor == version.Minor
 	case targetMajor:
 		return target.version.Major == version.Major
 	case targetMinor:
@@ -567,7 +568,7 @@ func stableNeedsUpdate(current *semver.Version, latest semver.Version, target up
 		return false
 	}
 	switch target.kind {
-	case targetStableLatest, targetCurrentLine:
+	case targetStableLatest:
 		return needUpdate(*current, latest)
 	case targetMajor:
 		return target.version.Major != current.Major || needUpdate(*current, latest)
@@ -588,10 +589,6 @@ func checkAndUpdateStable(current *semver.Version, target updateTarget, deps upd
 	assetName := expectedAssetName(runtime.GOOS, runtime.GOARCH)
 	latest, found := selectLatestStableRelease(releases, assetName, target)
 	if !found {
-		if target.kind == targetCurrentLine {
-			log.Printf("No stable release asset was found for %s in %d.%d.*.", assetName, current.Major, current.Minor)
-			return nil
-		}
 		return fmt.Errorf("no stable release matching %q was found for %s", target.input, assetName)
 	}
 
@@ -671,9 +668,8 @@ func runUpdateCheck(deps updateDeps) error {
 	}
 
 	return checkAndUpdateStable(&current, updateTarget{
-		kind:    targetCurrentLine,
-		version: current,
-		input:   current.String(),
+		kind:  targetStableLatest,
+		input: "latest",
 	}, deps)
 }
 
