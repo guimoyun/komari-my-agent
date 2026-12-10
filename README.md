@@ -1,0 +1,107 @@
+# Komari Agent 自用改造版
+
+Linux CPU/SoC 温度采集 + Komari 面板监控增强插件。**电量徽章继续由独立脚本 POST 上报，Agent 电量采集默认关闭。**
+
+## 下载与入口
+
+- [监控增强插件 v3.0.2](plugin/suite/komari-monitor-suite-v3.0.2.zip)：面板端安装，提供型号、分级、跑分链接、电量徽章、温度曲线。
+- [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
+- Agent 源码位于仓库根目录；二进制需自行编译。只有本仓库发布 Release 后，在线安装才可用。
+- [上游参数说明](readme.md) / [改造版说明](README-CUSTOM.md)。
+
+## 两条独立的数据链路
+
+| 数据 | 设备端 | 面板端 |
+| --- | --- | --- |
+| CPU 温度 | 本仓库 Agent 自动采集，以 `CPU_Temp` 假 GPU 设备上报 | 合并插件读取历史指标，显示独立温度曲线 |
+| 电量、充电状态 | 现有独立脚本 POST 到 `/api/cpu-model/battery` | 合并插件显示电量徽章，超过 3 分钟无上报视为离线 |
+
+**已经安装 Agent 和插件、且电量脚本正常运行的设备，无需开启 `--battery`，无需重新配置电量脚本。** 插件不会把 Agent 的 `Battery` 指标转换为电量徽章。
+
+## 自动编译、Release 和容器镜像
+
+GitHub Actions 在 `main` 推送、`v*` 标签和手动触发时运行检查并构建全部 18 个 Agent 目标。PR 只检查和编译，不发布。`main` 自动创建 `Snapshot-时间-提交` 预发布，`v*` 标签创建正式 Release；二进制、插件 ZIP 和两份 SHA256 清单作为附件发布，Actions 产物保留 14 天。
+
+没有正式 Release 时，在线安装需使用 `--install-version snapshot`；默认安装仅查找正式 Release。发布工作流使用仓库自带的 `GITHUB_TOKEN`，无需把个人令牌保存为 Secret。仓库必须启用 Actions，并允许 Actions 发布 GHCR 包。
+
+镜像地址：`ghcr.io/guimoyun/komari-my-agent:latest`。同时提供快照/版本号与提交标签，支持 Linux amd64、arm64、arm/v7 和 386。GHCR 包首次生成后，如需匿名拉取，请在 GitHub Packages 中将该包设为 Public。
+
+```sh
+docker run -d --name komari-agent --restart unless-stopped \
+  ghcr.io/guimoyun/komari-my-agent:latest \
+  --endpoint https://panel.example.com --token YOUR_AGENT_TOKEN
+```
+
+容器默认观察自身命名空间；设备温度需要额外挂载主机传感器路径并给予适当读取权限。直接部署 Agent 可避免这些容器隔离差异。
+
+## 编译
+
+需要 Go 1.26 或更新版本。源码声明的模块路径仍沿用上游，以保持内部导入兼容。
+
+```sh
+# 当前平台
+CGO_ENABLED=0 go build -trimpath -o komari-agent .
+
+# 指定平台，例如 Linux ARM64
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o komari-agent-linux-arm64 .
+
+# 18 个平台组合，产物及校验清单位于 dist/
+bash build_custom.sh
+```
+
+`build_custom.sh` 输出 `komari-agent-<系统>-<架构>`，与安装器和更新器使用的 Release 文件名一致；任一构建失败会返回非零状态并保留错误输出。旧的 `komari-agent-custom-*` 文件名不再使用。
+
+## 安装与已有部署升级
+
+安装器现已指向 `guimoyun/komari-my-agent`，不会回退下载官方 Agent。支持本地编译文件：
+
+```sh
+sudo sh install.sh --install-binary ./komari-agent \
+  --endpoint https://panel.example.com --token YOUR_AGENT_TOKEN
+```
+
+Windows（管理员 PowerShell）：
+
+```powershell
+.\install.ps1 --install-binary .\komari-agent-windows-amd64.exe --endpoint https://panel.example.com --token YOUR_AGENT_TOKEN
+```
+
+安装器会重新创建服务，**请提供原有全部启动参数**（含自定义服务名、安装目录、JSON 配置路径等）。新文件下载或复制成功前不删除现有 Agent 服务和程序。安装器不会替你迁移已有服务参数。
+
+已经运行的设备也可以只停止服务、备份并替换其实际二进制、保留原启动参数后重启；服务名和二进制路径以实际配置为准。
+
+## 默认值与更新
+
+- CPU 温度采集在 Linux 自动启用，不需要 `--gpu`。非 Linux 不采集自定义温度和电量。
+- Agent 电量采集默认关闭；日常电量显示使用独立脚本。
+- 自动更新默认关闭，避免自编译版本被替换；更新源仅指向本仓库。
+- 旧 JSON 配置若有 `"disable_auto_update": false`，会覆盖新的默认值；建议改为 `true`。
+- 确认本仓库已经发布匹配版本和平台的 Release 后，才可用 `--disable-auto-update=false` 或 `AGENT_DISABLE_AUTO_UPDATE=false` 显式开启更新。普通源码构建可能没有可解析的发布版本号，建议手动更新。
+
+| 功能 | 命令行 | 环境变量 | JSON |
+| --- | --- | --- | --- |
+| 可选电量指标 | `--battery` | `AGENT_ENABLE_BATTERY=true` | `"enable_battery": true` |
+| 禁用自动更新（默认） | `--disable-auto-update` | `AGENT_DISABLE_AUTO_UPDATE=true` | `"disable_auto_update": true` |
+
+可选电量指标仅作为 `device_name=Battery` 的 GPU 数据发送，支持真实 0%，读不到时不发送；不包含充电状态。它不驱动插件电量徽章。独立脚本方案见 [电量说明](docs/Agent电量采集-说明.md)。
+
+## 验证与排查
+
+- 温度：访问面板的 `/cpu-temp-status`，`points > 0` 表示插件能查询到温度历史。无电池设备不影响温度上报。
+- 电量：后台「CPU 型号 → 电量显示」检查脚本上报时间、UUID 和状态。没有上报时检查脚本，不要靠开启 Agent 电量采集解决。
+- 插件入口：面板管理后台的插件管理中安装 ZIP 并启用；若后台根本没有插件管理，核对面板版本及其插件支持。
+- 主题：前端徽章注入适配仓库备份的 Glassmorphism 主题结构；其他主题不保证相同展示效果。
+
+## 开发检查
+
+```sh
+go test ./...
+node --test plugin/suite/script.test.cjs
+sh -n install.sh
+bash -n build_custom.sh
+python3 scripts/package_plugin.py
+```
+
+插件修改后用打包脚本重新生成 ZIP 和 SHA256SUMS，避免仓库源码与安装包不一致。校验插件包时，从仓库根目录执行 `cd plugin/suite && sha256sum -c SHA256SUMS.txt`。
+
+`docs/` 内其余旧方案带有历史实现和版本信息；当前部署以本 README、插件说明和电量说明为准。

@@ -10,4 +10,5 @@ auto-discovery.json
 fake-agent-client.json
 net_static.json
 config.json
-.github/
+
+dist/

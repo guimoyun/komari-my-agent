@@ -1,0 +1,140 @@
+name: Build, release and container
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test and check
+        run: |
+          # These three upstream tests require specific public IPv4/IPv6 hosts.
+          go test ./... -skip '^(TestICMPPing|TestTCPPing|TestHTTPPing)$'
+          go vet ./...
+          node --test plugin/suite/script.test.cjs
+          sh -n install.sh
+          bash -n build_custom.sh
+          git diff --check
+      - name: Resolve version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then
+            version="$REF_NAME"
+          else
+            version="Snapshot-$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA:0:7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build all 18 targets
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bash build_custom.sh
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          test "$(wc -l < dist/SHA256SUMS.txt)" -eq 18
+      - name: Package plugin
+        run: |
+          python3 scripts/package_plugin.py
+          (cd plugin/suite && sha256sum -c SHA256SUMS.txt)
+          python3 - <<'PY'
+          import json, shutil
+          from pathlib import Path
+          root = Path('plugin/suite')
+          version = json.loads((root / 'komari-plugin.json').read_text())['version']
+          shutil.copy2(root / f'komari-monitor-suite-v{version}.zip', 'dist/')
+          shutil.copy2(root / 'SHA256SUMS.txt', 'dist/PLUGIN-SHA256SUMS.txt')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          flags=()
+          if [[ "$VERSION" == Snapshot-* ]]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" dist/* --target "$COMMIT" --title "$VERSION" --generate-notes "${flags[@]}"
+
+  container:
+    needs: build
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+      - name: Prepare Docker context
+        run: |
+          cp Dockerfile dist/Dockerfile
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=${{ needs.build.outputs.version }}
+            type=sha
+      - uses: docker/build-push-action@v6
+        with:
+          context: dist
+          platforms: linux/amd64,linux/arm64,linux/arm/v7,linux/386
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

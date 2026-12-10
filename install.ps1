@@ -16,6 +16,7 @@ $ServiceName = "komari-agent"
 $GitHubProxy = ""
 $KomariArgs = @()
 $InstallVersion = ""
+$InstallBinary = ""
 
 # Parse script arguments
 for ($i = 0; $i -lt $args.Count; $i++) {
@@ -23,9 +24,18 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         "--install-dir" { $InstallDir = $args[$i + 1]; $i++; continue }
         "--install-service-name" { $ServiceName = $args[$i + 1]; $i++; continue }
         "--install-ghproxy" { $GitHubProxy = $args[$i + 1]; $i++; continue }
+        "--install-binary" { $InstallBinary = $args[$i + 1]; $i++; continue }
         "--install-version" { $InstallVersion = $args[$i + 1]; $i++; continue }
         Default { $KomariArgs += $args[$i] }
     }
+}
+
+if ($InstallBinary -ne "") {
+    if (-not (Test-Path -LiteralPath $InstallBinary -PathType Leaf) -or (Get-Item -LiteralPath $InstallBinary).Length -eq 0) {
+        Log-Error "--install-binary requires a non-empty local binary file"
+        exit 1
+    }
+    $InstallBinary = (Resolve-Path -LiteralPath $InstallBinary).Path
 }
 
 # Quote a value the way the Windows C runtime command-line parser expects,
@@ -239,12 +249,11 @@ function Uninstall-Previous {
         Remove-Item $AgentPath -Force
     }
 }
-Uninstall-Previous
 
 function Get-LatestSnapshotVersion {
     param([Parameter(Mandatory = $true)][string]$AssetName)
 
-    $ApiUrl = "https://api.github.com/repos/komari-monitor/komari-agent/releases?per_page=100"
+    $ApiUrl = "https://api.github.com/repos/guimoyun/komari-my-agent/releases?per_page=100"
     $ApiUrls = @($ApiUrl)
     if ($GitHubProxy -ne "") {
         $ApiUrls = @("$GitHubProxy/$ApiUrl", $ApiUrl)
@@ -283,54 +292,63 @@ function Get-LatestSnapshotVersion {
     throw "No snapshot release contains asset $AssetName."
 }
 
-$versionToInstall = ""
-if ($InstallVersion -ne "") {
-    Log-Info "Attempting to install specified version: $InstallVersion"
-    if ($InstallVersion -ieq "snapshot") {
-        Log-Info "Resolving the latest snapshot version..."
-        try {
-            $versionToInstall = Get-LatestSnapshotVersion -AssetName $BinaryName
-            Log-Success "Latest snapshot version fetched: $versionToInstall"
+if ($InstallBinary -eq "") {
+    $versionToInstall = ""
+    if ($InstallVersion -ne "") {
+        Log-Info "Attempting to install specified version: $InstallVersion"
+        if ($InstallVersion -ieq "snapshot") {
+            Log-Info "Resolving the latest snapshot version..."
+            try {
+                $versionToInstall = Get-LatestSnapshotVersion -AssetName $BinaryName
+                Log-Success "Latest snapshot version fetched: $versionToInstall"
+            }
+            catch {
+                Log-Error "Failed to resolve the latest snapshot version: $_"
+                exit 1
+            }
         }
-        catch {
-            Log-Error "Failed to resolve the latest snapshot version: $_"
-            exit 1
+        else {
+            $versionToInstall = $InstallVersion
         }
     }
     else {
-        $versionToInstall = $InstallVersion
+        $ApiUrl = "https://api.github.com/repos/guimoyun/komari-my-agent/releases/latest"
+        try {
+            Log-Step "Fetching latest release version from GitHub API..."
+            $release = Invoke-RestMethod -Uri $ApiUrl -UseBasicParsing
+            $versionToInstall = $release.tag_name
+            Log-Success "Latest version fetched: $versionToInstall"
+        }
+        catch {
+            Log-Error "Failed to fetch latest version: $_"
+            exit 1
+        }
     }
-}
-else {
-    $ApiUrl = "https://api.github.com/repos/komari-monitor/komari-agent/releases/latest"
-    try {
-        Log-Step "Fetching latest release version from GitHub API..."
-        $release = Invoke-RestMethod -Uri $ApiUrl -UseBasicParsing
-        $versionToInstall = $release.tag_name
-        Log-Success "Latest version fetched: $versionToInstall"
-    }
-    catch {
-        Log-Error "Failed to fetch latest version: $_"
-        exit 1
-    }
-}
-Log-Success "Installing Komari Agent version: $versionToInstall"
+    Log-Success "Installing Komari Agent version: $versionToInstall"
 
-# Construct download URL
-$BinaryName = "komari-agent-windows-$arch.exe"
-$DownloadUrl = if ($GitHubProxy) { "$GitHubProxy/https://github.com/komari-monitor/komari-agent/releases/download/$versionToInstall/$BinaryName" } else { "https://github.com/komari-monitor/komari-agent/releases/download/$versionToInstall/$BinaryName" }
+    # Construct download URL
+    $BinaryName = "komari-agent-windows-$arch.exe"
+    $DownloadUrl = if ($GitHubProxy) { "$GitHubProxy/https://github.com/guimoyun/komari-my-agent/releases/download/$versionToInstall/$BinaryName" } else { "https://github.com/guimoyun/komari-my-agent/releases/download/$versionToInstall/$BinaryName" }
 
-# Download and install
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-Log-Info "URL: $DownloadUrl"
+}
+
+# Stage the replacement before removing the existing service.
+$StagedBinary = Join-Path $InstallDir (".agent-install-" + [guid]::NewGuid().ToString() + ".exe")
 try {
-    Invoke-WebRequest -Uri $DownloadUrl -OutFile $AgentPath -UseBasicParsing
-}
-catch {
-    Log-Error "Download failed: $_"
+    if ($InstallBinary -ne "") {
+        Copy-Item -LiteralPath $InstallBinary -Destination $StagedBinary -ErrorAction Stop
+    } else {
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $StagedBinary -UseBasicParsing -ErrorAction Stop
+    }
+    if ((Get-Item -LiteralPath $StagedBinary).Length -eq 0) { throw "Empty agent binary" }
+    Uninstall-Previous
+    Move-Item -LiteralPath $StagedBinary -Destination $AgentPath -Force -ErrorAction Stop
+} catch {
+    Log-Error "Installation failed: $_. If no custom Release exists, build this repository and use --install-binary."
     exit 1
+} finally {
+    if (Test-Path -LiteralPath $StagedBinary) { Remove-Item -LiteralPath $StagedBinary -Force }
 }
-Log-Success "Downloaded and saved to $AgentPath"
 
 # Register and start service
 Log-Step "Configuring Windows service with nssm..."

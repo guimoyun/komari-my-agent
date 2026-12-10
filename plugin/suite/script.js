@@ -1,5 +1,5 @@
 /*
- * Komari 监控增强插件（合并版 v3.0.0）
+ * Komari 监控增强插件（合并版 v3.0.2）
  * ---------------------------------------------------------------
  * 由两个插件合并而来，一套搞定：
  *   A. CPU 型号管理器 + 跑分链接站点配置（原 cpu-model-manager v2.0.0）
@@ -43,6 +43,7 @@ const CHART_KEYS = ["cpu.usage", "gpu.temperature", "memory.used", "load.average
 
 const tempCache = new Map();   // entityID -> [{t:ms, v:温度, ts:原始时间}]
 let tempCacheFetchedAt = 0;
+let tempRefreshInFlight = null;
 
 function tempNormTime(x) {
   if (x == null) return NaN;
@@ -99,7 +100,14 @@ async function refreshTempSeries(hours) {
 }
 
 async function ensureTempCache(hours) {
-  if (Date.now() - tempCacheFetchedAt > 20000 || tempCache.size === 0) await refreshTempSeries(hours || 6);
+  // Empty results also have a TTL; concurrent responses share one RPC query.
+  if (tempRefreshInFlight) return tempRefreshInFlight;
+  if (tempCacheFetchedAt && Date.now() - tempCacheFetchedAt <= 20000) return;
+  if (!tempRefreshInFlight) {
+    tempCacheFetchedAt = Date.now();
+    tempRefreshInFlight = refreshTempSeries(hours || 6).finally(() => { tempRefreshInFlight = null; });
+  }
+  await tempRefreshInFlight;
 }
 
 function isVirtualDevice(o, name) {
@@ -687,11 +695,14 @@ function isAdmin(req) {
   try {
     const p = req.context && req.context.principal;
     if (!p) return false;
+    // Komari exposes the legacy "admin" role on scoped API keys too. These
+    // browser-only management routes must require a logged-in user session.
+    if (p.is_api_key === true || p.type === "api_key") return false;
     const roles = p.roles || [];
-    for (const r of roles) {
-      if (String(r).toLowerCase().indexOf("admin") >= 0) return true;
-    }
-    return p.type === "user";
+    const adminRole = roles.some((r) => String(r).toLowerCase() === "admin")
+      || req.context.role === "admin";
+    if (!adminRole) return false;
+    return p.type === "user" || !p.type; // !type keeps compatibility with older panel contexts.
   } catch (e) {
     return false;
   }
@@ -874,7 +885,7 @@ function load() {
   // ---------- 温度调试状态接口（验证数据是否通）----------
   server.route("GET", "/cpu-temp-status", async function (req, res) {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
-    await refreshTempSeries(1);
+    await ensureTempCache(6);
     const summary = {};
     let total = 0;
     for (const [k, v] of tempCache) { summary[k || "(default)"] = v.length ? v[v.length - 1].v : null; total += v.length; }
@@ -882,7 +893,7 @@ function load() {
   });
 
   console.log("[cpu-model] 合并版已加载：映射 " + Object.keys(cpuMap).length + " 条，跑分站点 " + bench.defaultSite + "，温度模块就绪");
-  refreshTempSeries(6); // 预热温度缓存
+  ensureTempCache(6); // 预热温度缓存
 }
 
 function unload() {

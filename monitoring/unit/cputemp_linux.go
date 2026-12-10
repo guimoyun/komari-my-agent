@@ -3,7 +3,6 @@
 package monitoring
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -56,9 +55,10 @@ func CPUTemperature() float64 {
 				continue
 			}
 			for i := 1; i <= 32; i++ {
-				vb, err := os.ReadFile(filepath.Join(dir, "temp_input"+strconv.Itoa(i)))
+				vb, err := os.ReadFile(filepath.Join(dir, "temp"+strconv.Itoa(i)+"_input"))
 				if err != nil {
-					vb, err = os.ReadFile(filepath.Join(dir, "temp"+strconv.Itoa(i)+"_input"))
+					// Keep compatibility with older hwmon layouts.
+					vb, err = os.ReadFile(filepath.Join(dir, "temp_input"+strconv.Itoa(i)))
 				}
 				if err != nil {
 					continue
@@ -96,7 +96,3 @@ func normalizeTemp(v float64) float64 {
 	}
 	return 0
 }
-
-// 兼容：某些老内核 thermal 区用空格分隔，bufio 预留
-var _ = bufio.NewReader
-var _ = os.Stdout

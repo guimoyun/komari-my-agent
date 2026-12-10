@@ -42,6 +42,7 @@ EUID=${EUID:-$(id -u)}
 service_name="komari-agent"
 target_dir="/opt/komari"
 github_proxy=""
+install_binary="" # Optional locally built binary
 install_version="" # New parameter for specifying version
 install_dir_specified=false
 install_no_mirror=false # 关闭自动加速镜像
@@ -92,6 +93,14 @@ while [ $# -gt 0 ]; do
             ;;
         --install-ghproxy)
             github_proxy="$2"
+            shift 2
+            ;;
+        --install-binary)
+            if [ "$#" -lt 2 ] || [ ! -s "$2" ]; then
+                log_error "--install-binary requires a non-empty local binary file"
+                exit 1
+            fi
+            install_binary="$2"
             shift 2
             ;;
         --install-version)
@@ -214,8 +223,6 @@ uninstall_previous() {
     fi
 }
 
-# Uninstall previous installation
-uninstall_previous
 
 install_dependencies() {
     log_step "Checking and installing dependencies..."
@@ -322,7 +329,7 @@ log_info "Detected OS: ${GREEN}$os_name${NC}, Architecture: ${GREEN}$arch${NC}"
 file_name="komari-agent-${os_name}-${arch}"
 
 resolve_snapshot_version() {
-    snapshot_api_url="https://api.github.com/repos/komari-monitor/komari-agent/releases?per_page=100"
+    snapshot_api_url="https://api.github.com/repos/guimoyun/komari-my-agent/releases?per_page=100"
     if [ -n "$github_proxy" ]; then
         snapshot_api_urls="${github_proxy}/${snapshot_api_url} ${snapshot_api_url}"
     else
@@ -356,37 +363,40 @@ resolve_snapshot_version() {
     return 1
 }
 
-version_to_install="latest"
-if [ -n "$install_version" ]; then
-    if [ "$install_version" = "snapshot" ]; then
-        log_info "Resolving the latest snapshot version..."
-        if ! resolve_snapshot_version; then
-            log_error "Failed to resolve the latest snapshot version."
-            exit 1
+if [ -z "$install_binary" ]; then
+    version_to_install="latest"
+    if [ -n "$install_version" ]; then
+        if [ "$install_version" = "snapshot" ]; then
+            log_info "Resolving the latest snapshot version..."
+            if ! resolve_snapshot_version; then
+                log_error "Failed to resolve the latest snapshot version."
+                exit 1
+            fi
+            version_to_install="$RESOLVED_SNAPSHOT_VERSION"
+            log_success "Latest snapshot version: ${GREEN}$version_to_install${NC}"
+        else
+            log_info "Attempting to install specified version: ${GREEN}$install_version${NC}"
+            version_to_install="$install_version"
         fi
-        version_to_install="$RESOLVED_SNAPSHOT_VERSION"
-        log_success "Latest snapshot version: ${GREEN}$version_to_install${NC}"
     else
-        log_info "Attempting to install specified version: ${GREEN}$install_version${NC}"
-        version_to_install="$install_version"
+        log_info "No version specified, installing the latest version."
     fi
-else
-    log_info "No version specified, installing the latest version."
-fi
 
-# Construct download URL
-if [ "$version_to_install" = "latest" ]; then
-    download_path="latest/download"
-else
-    download_path="download/${version_to_install}"
-fi
+    # Construct download URL
+    if [ "$version_to_install" = "latest" ]; then
+        download_path="latest/download"
+    else
+        download_path="download/${version_to_install}"
+    fi
 
-if [ -n "$github_proxy" ]; then
-    # Use proxy for GitHub releases
-    download_url="${github_proxy}/https://github.com/komari-monitor/komari-agent/releases/${download_path}/${file_name}"
-else
-    # Direct access to GitHub releases
-    download_url="https://github.com/komari-monitor/komari-agent/releases/${download_path}/${file_name}"
+    if [ -n "$github_proxy" ]; then
+        # Use proxy for GitHub releases
+        download_url="${github_proxy}/https://github.com/guimoyun/komari-my-agent/releases/${download_path}/${file_name}"
+    else
+        # Direct access to GitHub releases
+        download_url="https://github.com/guimoyun/komari-my-agent/releases/${download_path}/${file_name}"
+    fi
+
 fi
 
 log_step "Creating installation directory: ${GREEN}$target_dir${NC}"
@@ -395,35 +405,40 @@ if [ "$EUID" -eq 0 ] && [ "$service_user" != "root" ]; then
     chown "$service_user" "$target_dir"
 fi
 
-# Download with automatic mirror fallback.
-# 直连失败自动依次尝试常见 GitHub 加速镜像, 可用 --install-no-mirror 关闭.
-if [ -n "$github_proxy" ] || [ "$install_no_mirror" = "true" ]; then
-    download_urls="$download_url"
+# Prepare the replacement before stopping the existing service.
+staged_binary=$(mktemp "${target_dir}/.agent-install.XXXXXX") || exit 1
+trap 'rm -f "$staged_binary"' EXIT
+trap 'exit 1' HUP INT TERM
+if [ -n "$install_binary" ]; then
+    cp "$install_binary" "$staged_binary" || exit 1
 else
-    download_urls="
+    if [ -n "$github_proxy" ] || [ "$install_no_mirror" = "true" ]; then
+        download_urls="$download_url"
+    else
+        download_urls="
 ${download_url}
 https://ghfast.top/${download_url}
 https://gh-proxy.com/${download_url}
 https://ghproxy.net/${download_url}
 "
-fi
-
-dl_ok=""
-for u in $download_urls; do
-    log_step "Downloading $file_name ..."
-    log_info "URL: ${CYAN}$u${NC}"
-    if curl -fL --connect-timeout 15 -o "$komari_agent_path" "$u" && [ -s "$komari_agent_path" ]; then
-        dl_ok=1
-        break
     fi
-    rm -f "$komari_agent_path"
-done
-
-if [ -z "$dl_ok" ]; then
-    log_error "Download failed from all sources (direct + mirrors)"
-    log_error "Retry later, or specify --install-ghproxy <mirror-prefix> manually"
-    exit 1
+    dl_ok=""
+    for u in $download_urls; do
+        log_step "Downloading $file_name ..."
+        if curl -fL --connect-timeout 15 -o "$staged_binary" "$u" && [ -s "$staged_binary" ]; then
+            dl_ok=1
+            break
+        fi
+    done
+    if [ -z "$dl_ok" ]; then
+        log_error "No custom release downloaded. Existing service was not removed."
+        log_error "Build this repository and use --install-binary /path/to/komari-agent"
+        exit 1
+    fi
 fi
+chmod +x "$staged_binary" || exit 1
+uninstall_previous
+mv -f "$staged_binary" "$komari_agent_path" || exit 1
 
 # Set executable permissions
 chmod +x "$komari_agent_path"

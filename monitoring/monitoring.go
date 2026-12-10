@@ -152,8 +152,11 @@ func GenerateReport() []byte {
 	if cpuTemp := unit.CPUTemperature(); cpuTemp > 0 {
 		virtualDevs = append(virtualDevs, gpuDeviceReport{Name: "CPU_Temp", Temperature: cpuTemp})
 	}
-	if batt := unit.BatteryLevel(); batt > 0 {
-		virtualDevs = append(virtualDevs, gpuDeviceReport{Name: "Battery", Temperature: batt})
+	// 电量徽章由独立脚本 POST 上报；仅显式启用时采集备用 GPU 指标。
+	if flags.EnableBattery {
+		if batt := unit.BatteryLevel(); batt >= 0 {
+			virtualDevs = append(virtualDevs, gpuDeviceReport{Name: "Battery", Temperature: batt})
+		}
 	}
 	if len(virtualDevs) > 0 {
 		switch g := data.GPU.(type) {

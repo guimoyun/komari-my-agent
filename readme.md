@@ -1,5 +1,7 @@
 # komari-agent
 
+> 本仓库为改造版；当前部署、插件下载和默认值见 [README.md](README.md)。电量走独立脚本，Agent 采集默认关闭；自动更新默认关闭且仅使用本仓库。
+
 ## 配置方式
 
 agent 参数可以通过命令行参数、环境变量或 JSON 配置文件传入。
@@ -31,7 +33,7 @@ export AGENT_TOKEN="your-token"
   "endpoint": "https://example.com",
   "token": "your-token",
   "interval": 3,
-  "disable_auto_update": false,
+  "disable_auto_update": true,
   "disable_web_ssh": false,
   "ignore_unsafe_cert": false
 }
@@ -67,4 +69,4 @@ export AGENT_TOKEN="your-token"
 ./komari-agent --help
 ```
 
-详见 `cmd/flags/flags.go` 及 `cmd/root.go`
+详见 `cmd/flags/flag.go` 及 `cmd/root.go`

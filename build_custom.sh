@@ -7,8 +7,12 @@ export CGO_ENABLED=0
 cd "$(dirname "$0")"
 OUT=dist
 mkdir -p "$OUT"
-LDFLAGS="-s -w"
-NAME="komari-agent-custom"
+# dist is a generated-artifact directory; remove previous builds so a failed
+# target cannot leave a stale binary beside the new checksum manifest.
+rm -f "$OUT"/komari-agent-* "$OUT/SHA256SUMS.txt"
+VERSION=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo custom-dev)}
+LDFLAGS="-s -w -X github.com/komari-monitor/komari-agent/update.CurrentVersion=${VERSION}"
+NAME="komari-agent"
 
 COMBOS="
 linux/amd64
@@ -29,11 +33,13 @@ freebsd/amd64
 freebsd/arm64
 "
 SUCCESS=0; FAIL=0
+: > "$OUT/SHA256SUMS.txt"
 for combo in $COMBOS; do
   GOOS=${combo%/*}; GOARCH=${combo#*/}
   EXT=""; [ "$GOOS" = "windows" ] && EXT=".exe"
   printf "building %-22s ... " "$combo"
-  if GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags="$LDFLAGS" -o "$OUT/${NAME}-${GOOS}-${GOARCH}${EXT}" . 2>/dev/null; then
+  if GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags="$LDFLAGS" -o "$OUT/${NAME}-${GOOS}-${GOARCH}${EXT}" .; then
+    sha256sum "$OUT/${NAME}-${GOOS}-${GOARCH}${EXT}" | sed "s|$OUT/||" >> "$OUT/SHA256SUMS.txt"
     echo "OK"; SUCCESS=$((SUCCESS+1))
   else
     echo "FAIL"; FAIL=$((FAIL+1))
@@ -42,11 +48,12 @@ done
 # MIPS 软浮点（OpenWRT 老路由器常见）
 for ARCH in mipsle mips; do
   printf "building linux/%s softfloat ... " "$ARCH"
-  if GOOS=linux GOARCH=$ARCH GOMIPS=softfloat go build -trimpath -ldflags="$LDFLAGS" -o "$OUT/${NAME}-linux-${ARCH}-softfloat" . 2>/dev/null; then
+  if GOOS=linux GOARCH=$ARCH GOMIPS=softfloat go build -trimpath -ldflags="$LDFLAGS" -o "$OUT/${NAME}-linux-${ARCH}-softfloat" .; then
+    sha256sum "$OUT/${NAME}-linux-${ARCH}-softfloat" | sed "s|$OUT/||" >> "$OUT/SHA256SUMS.txt"
     echo "OK"; SUCCESS=$((SUCCESS+1))
   else
     echo "FAIL"; FAIL=$((FAIL+1))
   fi
 done
-cd "$OUT" && sha256sum "${NAME}"-* > SHA256SUMS.txt
 echo "=== SUCCESS=$SUCCESS FAIL=$FAIL ==="
+[ "$FAIL" -eq 0 ]
