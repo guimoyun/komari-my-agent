@@ -175,3 +175,76 @@ test('chart uses each node actual CPU samples and replaces zero placeholders', a
   assert.equal(series.find(s=>s.entity_id==='a').points[0].value,42);
   assert.equal(series.find(s=>s.entity_id==='b').points[0].value,64);
 });
+
+test('offline detail chart extends only that node temperature to the query end', async () => {
+  const {context} = fixture(async () => ({series:[]}));
+  const now = Date.now();
+  const sampleTime = now - 10 * 60 * 1000;
+  vm.runInContext(`
+    tempCacheFetchedAt = Date.now();
+    tempCache.set('node-1', [{t:${sampleTime},ts:new Date(${sampleTime}).toISOString(),v:48}]);
+    lastTemp.set('node-1', {t:${sampleTime},ts:new Date(${sampleTime}).toISOString(),v:48});
+    nodeOnlineState.set('node-1', false);
+  `, context);
+  context.response = {body:JSON.stringify({result:{
+    start:new Date(now-60*60*1000).toISOString(), end:new Date(now).toISOString(),
+    series:[
+      {metric_key:'cpu.usage',entity_id:'node-1',points:[{time:new Date(sampleTime).toISOString(),value:2}]},
+      {metric_key:'cpu.usage',entity_id:'node-2',points:[{time:new Date(sampleTime).toISOString(),value:3}]},
+    ],
+  }})};
+  await vm.runInContext(`handleTempResponse({url:'/api/rpc2'}, response)`, context);
+  const series = JSON.parse(context.response.body).result.series;
+  const temp = series.filter(s=>s.metric_key==='temperature');
+  assert.equal(temp.length,1);
+  assert.equal(temp[0].entity_id,'node-1');
+  assert.deepEqual(temp[0].points.map(p=>p.value),[48,48]);
+  assert.equal(Date.parse(temp[0].points[0].time),sampleTime);
+  assert.equal(Date.parse(temp[0].points[1].time),now);
+});
+
+test('empty offline detail chart uses its Referer UUID and never another node cache', async () => {
+  const {context} = fixture(async () => ({series:[]}));
+  const now = Date.now();
+  vm.runInContext(`
+    tempCacheFetchedAt = Date.now();
+    lastTemp.set('node-1', {t:${now-60000},v:44});
+    lastTemp.set('node-2', {t:${now-60000},v:71});
+    nodeOnlineState.set('node-1', false);
+  `, context);
+  context.response = {body:JSON.stringify({result:{
+    start:new Date(now-3600000).toISOString(), end:new Date(now).toISOString(), series:[],
+  }})};
+  await vm.runInContext(`handleTempResponse({url:'/api/rpc2',headers:{referer:'https://panel.test/instance/node-1'}}, response)`, context);
+  const series = JSON.parse(context.response.body).result.series;
+  assert.equal(series.length,1);
+  assert.equal(series[0].entity_id,'node-1');
+  assert.deepEqual(series[0].points.map(p=>p.value),[44,44]);
+});
+
+test('empty temperature refresh preserves the last valid per-node sample', async () => {
+  const now = Date.now();
+  let calls = 0;
+  const {context} = fixture(async () => {
+    calls++;
+    return calls === 1 ? {series:[{
+      metric_key:'gpu.temperature',entity_id:'node-1',tags:{device_name:'CPU_Temp'},
+      points:[{time:new Date(now).toISOString(),value:53}],
+    }]} : {series:[]};
+  });
+  await vm.runInContext('refreshTempSeries(6)',context);
+  await vm.runInContext('refreshTempSeries(6)',context);
+  assert.equal(vm.runInContext("latestTempFor('node-1').v",context),53);
+  assert.equal(vm.runInContext("tempCache.get('node-1').length",context),1);
+});
+
+test('offline latest-status response restores stale CPU temperature', () => {
+  const {context} = fixture(async () => ({series:[]}));
+  vm.runInContext(`
+    lastTemp.set('node-1', {t:Date.now()-600000,v:46});
+    node = {client:'node-1',online:false,temp:0};
+    fillLatestMapTemp({node});
+  `,context);
+  assert.equal(context.node.temp,46);
+  assert.equal(vm.runInContext("nodeOnlineState.get('node-1')",context),false);
+});

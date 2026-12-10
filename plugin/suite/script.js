@@ -1,5 +1,5 @@
 /*
- * Komari 监控增强插件（合并版 v3.0.3）
+ * Komari 监控增强插件（合并版 v3.0.4）
  * ---------------------------------------------------------------
  * 由两个插件合并而来，一套搞定：
  *   A. CPU 型号管理器 + 跑分链接站点配置（原 cpu-model-manager v2.0.0）
@@ -43,6 +43,8 @@ const CHART_KEYS = ["cpu.usage", "gpu.temperature", "memory.used", "load.average
 
 const TEMP_MAX_AGE_MS = 180000;
 const tempCache = new Map();   // entityID -> [{t:ms, v:温度, ts:原始时间}]
+const lastTemp = new Map();    // entityID -> latest valid sample, retained across outages
+const nodeOnlineState = new Map(); // entityID -> latest panel online status
 let tempCacheFetchedAt = 0;
 let tempRefreshInFlight = null;
 
@@ -90,8 +92,15 @@ async function refreshTempSeries(hours) {
       }
       next.set(k, dedup);
     }
-    tempCache.clear();
-    for (const [k, v] of next) tempCache.set(k, v);
+    // A temporary empty query is common while a node is offline. Keep the
+    // previous per-node history and a last-known sample so the detail chart
+    // can render a horizontal line until the node reports again.
+    for (const [k, v] of next) {
+      tempCache.set(k, v);
+      const latest = v[v.length - 1];
+      const previous = lastTemp.get(k);
+      if (latest && (!previous || latest.t >= previous.t)) lastTemp.set(k, latest);
+    }
     tempCacheFetchedAt = Date.now();
     return true;
   } catch (e) {
@@ -117,6 +126,52 @@ function isVirtualDevice(o, name) {
   return n.trim().toLowerCase() === name.toLowerCase();
 }
 
+function isOfflineNode(o, uuid) {
+  if (o && typeof o === "object") {
+    if (o.online === false || o.is_online === false || o.connected === false) return true;
+    if (o.online === 0 || o.is_online === 0 || o.connected === 0) return true;
+    const status = String(o.status ?? o.state ?? "").trim().toLowerCase();
+    if (status === "offline" || status === "disconnected" || status === "离线") return true;
+  }
+  return !!uuid && nodeOnlineState.get(uuid) === false;
+}
+
+function latestTempFor(uuid) {
+  const direct = lastTemp.get(uuid);
+  if (direct) return direct;
+  const arr = tempCache.get(uuid) || [];
+  return arr.length ? arr[arr.length - 1] : null;
+}
+
+function flatTempPoints(sample, start, end) {
+  if (!sample || !isFinite(sample.v) || sample.v <= 0) return [];
+  if (isFinite(end) && sample.t > end) return [];
+  const from = isFinite(start) ? Math.max(start, sample.t) : sample.t;
+  const to = isFinite(end) ? Math.max(end, from) : from;
+  const ts = (t) => new Date(t).toISOString();
+  if (to === from) return [{ time: ts(from), value: sample.v }];
+  return [{ time: ts(from), value: sample.v }, { time: ts(to), value: sample.v }];
+}
+
+function detailUUIDFromRequest(req) {
+  const headers = req?.headers ?? {};
+  const candidates = [headers.referer, headers.referrer, headers.Referer, req?.url];
+  for (const candidate of candidates) {
+    const value = Array.isArray(candidate) ? candidate[0] : candidate;
+    const match = String(value ?? "").match(/(?:^|\/)instance\/([^/?#]+)/i);
+    if (!match) continue;
+    try { return decodeURIComponent(match[1]); } catch (e) { return match[1]; }
+  }
+  return "";
+}
+
+function makeTempSeries(entity, points) {
+  return {
+    metric_key: NEW_METRIC, entity_id: entity, type: "gauge", unit: "°C",
+    tags: { device_name: "CPU" }, downsampled: false, count: points.length, points,
+  };
+}
+
 function tempParseBody(body) {
   if (typeof body !== "string" || body.length < 2) return null;
   try { return JSON.parse(body); } catch (e) { return null; }
@@ -137,18 +192,36 @@ function getSeriesContainers(obj) {
 }
 
 // 拦截图表响应：注入 temperature + 剔除 GPU 曲线里的 CPU_Temp 与 Battery
-async function rewriteMetricsResponse(res) {
+async function rewriteMetricsResponse(res, req) {
   await ensureTempCache(6);
   const obj = tempParseBody(res.body);
   if (!obj) return;
   const containers = getSeriesContainers(obj);
   if (!containers.length) return;
+  const detailUUID = detailUUIDFromRequest(req);
   let changed = false;
   for (const c of containers) {
     const series = c.series;
-    if (!Array.isArray(series) || !series.length) continue;
+    if (!Array.isArray(series)) continue;
+    if (!series.length) {
+      // queryMetrics can return an empty series list during an agent outage.
+      // The browser Referer identifies the current detail page, so only that
+      // node's last sample may be used as a fallback.
+      const latest = detailUUID && latestTempFor(detailUUID);
+      if (!latest || (!isOfflineNode(null, detailUUID) && Date.now() - latest.t > TEMP_MAX_AGE_MS)) continue;
+      const rangeEnd = tempNormTime(c.end ?? c.end_time);
+      const end = isFinite(rangeEnd) ? rangeEnd : Date.now();
+      const rangeStart = tempNormTime(c.start ?? c.start_time);
+      const points = flatTempPoints(latest, rangeStart, end)
+        .map((p) => ({...p, tags:{device_name:"CPU"}}));
+      if (!points.length) continue;
+      c.series.push(makeTempSeries(detailUUID, points));
+      changed = true;
+      continue;
+    }
     if (!series.some((s) => CHART_KEYS.includes(s?.metric_key))) continue;
     const entities = new Set(series.map((s) => String(s?.entity_id ?? "")).filter(Boolean));
+    if (!entities.size && detailUUID) entities.add(detailUUID);
     const directTemps = new Map();
     for (const s of series) {
       if (s?.metric_key !== SRC_METRIC) continue;
@@ -185,24 +258,38 @@ async function rewriteMetricsResponse(res) {
       if (hasTemp) continue;
       // Use the CPU samples in this response first: they already match its
       // time range and downsampling. Never use another node's history.
+      const times = series.filter((s) => String(s.entity_id ?? "") === entity)
+        .flatMap((s) => (s.points || []).map((p) => tempNormTime(p.time ?? p.timestamp ?? p.ts)))
+        .filter((t) => isFinite(t));
+      const responseStart = tempNormTime(c.start ?? c.start_time);
+      const responseEnd = tempNormTime(c.end ?? c.end_time);
+      const start = isFinite(responseStart) ? responseStart
+        : (times.length ? times.reduce((a, b) => Math.min(a, b), Infinity) : Date.now() - 6 * 3600000);
+      const end = isFinite(responseEnd) ? responseEnd
+        : (times.length ? times.reduce((a, b) => Math.max(a, b), -Infinity) : Date.now());
       let points = directTemps.get(entity);
       if (!points) {
-        const times = series.filter((s) => String(s.entity_id ?? "") === entity)
-          .flatMap((s) => (s.points || []).map((p) => tempNormTime(p.time ?? p.timestamp ?? p.ts)))
-          .filter((t) => isFinite(t));
-        const start = times.length ? times.reduce((a, b) => Math.min(a, b), Infinity) : Date.now() - 6 * 3600000;
-        const end = times.length ? times.reduce((a, b) => Math.max(a, b), -Infinity) : Date.now();
         points = (tempCache.get(entity) || []).filter((p) => p.t >= start && p.t <= end)
           .map((p) => ({time:p.ts, value:p.v}));
+      }
+      if (!points.length) {
+        const latest = latestTempFor(entity);
+        if (!isOfflineNode(null, entity) && latest && Date.now() - latest.t > TEMP_MAX_AGE_MS) continue;
+        points = flatTempPoints(latest, start, end);
+      } else {
+        // The panel exposes the authoritative query window in start/end.
+        // Continue an offline node's last value to the chart's right edge.
+        const latest = latestTempFor(entity);
+        if (latest && isFinite(end) && latest.t < end &&
+            (isOfflineNode(null, entity) || latest.t < end - TEMP_MAX_AGE_MS)) {
+          points = points.concat([{ time: new Date(end).toISOString(), value: latest.v }]);
+        }
       }
       if (!points.length) continue;
       // Remove zero-only placeholder curves for this node.
       c.series = c.series.filter((s) => !(s?.metric_key === NEW_METRIC && String(s.entity_id ?? "") === entity));
       points = points.map((p) => ({...p, tags:{device_name:"CPU"}}));
-      c.series.push({
-        metric_key: NEW_METRIC, entity_id: entity, type: "gauge", unit: "°C",
-        tags: { device_name: "CPU" }, downsampled: false, count: points.length, points,
-      });
+      c.series.push(makeTempSeries(entity, points));
       changed = true;
     }
   }
@@ -212,11 +299,16 @@ async function rewriteMetricsResponse(res) {
 function fillTempRecord(rec) {
   const uuid = String(rec.client ?? rec.uuid ?? "");
   const arr = tempCache.get(uuid) || [];
-  if (!arr.length) return false;
+  const latest = latestTempFor(uuid);
+  if (!arr.length && !latest) return false;
   const rt = tempNormTime(rec.time);
-  let best = arr[arr.length - 1];
+  let best = latest || arr[arr.length - 1];
   if (isFinite(rt)) for (const p of arr) { if (Math.abs(p.t - rt) < Math.abs(best.t - rt)) best = p; }
-  if (best && best.v > 0 && Math.abs(best.t - (isFinite(rt) ? rt : Date.now())) <= TEMP_MAX_AGE_MS) { rec.temp = best.v; return true; }
+  if (best && best.v > 0 &&
+      (isOfflineNode(rec, uuid) || Math.abs(best.t - (isFinite(rt) ? rt : Date.now())) <= TEMP_MAX_AGE_MS)) {
+    rec.temp = best.v;
+    return true;
+  }
   return false;
 }
 
@@ -240,30 +332,38 @@ function fillRecentRecordsTemp(obj) {
 function fillLatestMapTemp(obj) {
   let changed = false;
   const result = obj?.result ?? obj;
-  if (!result || typeof result !== "object" || Array.isArray(result)) return false;
-  for (const [k, node] of Object.entries(result)) {
+  if (!result || typeof result !== "object") return false;
+  const nodes = Array.isArray(result) ? result.map((node) => ["", node])
+    : (result.client || result.uuid || result.id ? [["", result]] : Object.entries(result));
+  for (const [k, node] of nodes) {
     if (!node || typeof node !== "object") continue;
-    if (Number(node.temp ?? 0) > 0) continue;
     const uuid = String(node.client ?? node.uuid ?? node.id ?? k);
-    const arr = tempCache.get(uuid) || [];
-    if (!arr.length) continue;
-    const latest = arr[arr.length - 1];
+    if (typeof node.online === "boolean") nodeOnlineState.set(uuid, node.online);
+    else if (typeof node.is_online === "boolean") nodeOnlineState.set(uuid, node.is_online);
+    if (Number(node.temp ?? 0) > 0) continue;
+    const latest = latestTempFor(uuid);
+    if (!latest) continue;
     const v = latest.v;
-    if (Date.now() - latest.t > TEMP_MAX_AGE_MS || latest.t > Date.now() + TEMP_MAX_AGE_MS) continue;
+    if (!isOfflineNode(node, uuid) && Date.now() - latest.t > TEMP_MAX_AGE_MS) continue;
     if (v > 0) { node.temp = v; changed = true; }
   }
   return changed;
 }
 
 // 温度响应处理：根据 res.body 内容判断类型（req.body 在 response hook 里恒为空）
-async function handleTempResponse(res) {
+async function handleTempResponse(req, res) {
   await ensureTempCache(6);
   const obj = tempParseBody(res.body);
   if (!obj) return;
   const result = obj.result ?? obj;
   const containers = getSeriesContainers(obj);
-  if (containers.length && containers.some((c) => c.series.some((s) => s?.metric_key === "gpu.temperature"))) {
-    await rewriteMetricsResponse(res);
+  const isRPC2 = /(?:^|\/)api\/rpc2(?:\?|$)|(?:^|\/)rpc2(?:\?|$)/i.test(String(req?.url ?? ""));
+  if (containers.length && containers.some((c) => c.series.some((s) => CHART_KEYS.includes(s?.metric_key)))) {
+    await rewriteMetricsResponse(res, req);
+    return;
+  }
+  if (isRPC2 && containers.some((c) => Array.isArray(c.series) && c.series.length === 0)) {
+    await rewriteMetricsResponse(res, req);
     return;
   }
   if (result && Array.isArray(result.records)) {
@@ -346,7 +446,7 @@ async function onHttpResponse(req, res) {
   } catch (e) {}
   // 再做温度注入/回填（原 cpu-temp 功能）
   try {
-    await handleTempResponse(res);
+    await handleTempResponse(req, res);
   } catch (e) {}
 }
 

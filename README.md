@@ -4,7 +4,7 @@ Linux CPU/SoC 温度采集 + Komari 面板监控增强插件。**电量徽章继
 
 ## 下载与入口
 
-- [监控增强插件 v3.0.3](plugin/suite/komari-monitor-suite-v3.0.3.zip)：面板端安装，提供型号、分级、跑分链接、电量徽章、温度曲线。
+- [监控增强插件 v3.0.4](plugin/suite/komari-monitor-suite-v3.0.4.zip)：面板端安装，提供型号、分级、跑分链接、电量徽章、温度曲线。
 - [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
 - Agent 源码位于仓库根目录；二进制需自行编译。只有本仓库发布 Release 后，在线安装才可用。
 - [上游参数说明](readme.md) / [改造版说明](README-CUSTOM.md)。
