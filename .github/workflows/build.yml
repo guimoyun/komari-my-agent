@@ -36,17 +36,7 @@ jobs:
           go test ./... -skip '^(TestICMPPing|TestTCPPing|TestHTTPPing)$'
           go vet ./...
           node --test plugin/suite/script.test.cjs
-          python3 - <<'PY'
-          import json, re
-          from pathlib import Path
-          manifest = json.loads(Path('ufi-tools/manifest.json').read_text())
-          html = Path('ufi-tools', manifest['entry']).read_text(encoding='utf-8')
-          match = re.search(r'<script>([\s\S]*?)</script>', html)
-          if not match:
-              raise SystemExit('UFI helper has no executable script')
-          Path('/tmp/ufi-helper-check.js').write_text(match.group(1), encoding='utf-8')
-          PY
-          node --check /tmp/ufi-helper-check.js
+          node --check ufi-tools/komari-agent-helper-v*.js
           sh -n install.sh
           bash -n build_custom.sh
           git diff --check

@@ -10,7 +10,7 @@ source_root = root / "ufi-tools"
 manifest = json.loads((source_root / "manifest.json").read_text(encoding="utf-8"))
 version = manifest["version"]
 entry = manifest["entry"]
-if entry != f"komari-agent-helper-v{version}.html":
+if entry != f"komari-agent-helper-v{version}.js":
     raise SystemExit(f"UFI entry name must contain manifest version: {entry} vs {version}")
 source = source_root / entry
 if not source.is_file():
