@@ -1,16 +1,18 @@
-// Komari Agent UFI Tools 助手 — 修复版 v1.1（增强）
-// 以用户原版 Android 脚本为主体（/system/bin/sh、remount exec、/data/local/tmp 兜底、
-// /sdcard/ufi_tools_boot.sh 自启、arm64/展锐、-u 忽略证书、看门狗），在其上新增：
+<script>
+// Komari Agent UFI Tools 助手 — 修复版 v1.1（优化版，可进仓库）
+// 以用户原版 Android v1.1 为主体（保留 <script> 包装 —— 这是 UFI Tools 能显示界面的关键）：
+//   /system/bin/sh、remount exec、/data/local/tmp 兜底、/sdcard/ufi_tools_boot.sh 自启、
+//   arm64/展锐、-u 忽略证书、看门狗循环、同步直挂 UI 到 .functions-container。
+// 在其上新增：
 //   1) 架构识别（uname -m → 本仓库 Release 资产名）
-//   2) 下载源改为本仓库 guimoyun/komari-my-agent，并做 SHA256 + 版本双重校验
-//   3) 「检查并更新 Agent」按钮（下载校验通过后才替换，失败保留旧程序）
+//   2) 下载源 = 本仓库 guimoyun/komari-my-agent，强制 SHA256 + 版本校验（tag 带 v）
+//   3) 「检查更新」按钮（校验通过才替换，失败保留旧程序，沿用旧配置）
 //   4) 电量检测：检测 /sys/class/power_supply 自动加 --battery，界面显示电量
-//   5) 温度检测保持 Agent 默认行为（CPU/SoC 温度默认采集，无需参数）
-// 同时修复：命令注入转义、上传中断损坏旧程序、SHA256 未定义抛错、
-// UI 挂载时机、按钮并发竞态、静默失败等原版问题。
+//   5) 温度检测保持 Agent 默认行为（CPU/SoC 温度默认采集，无需参数，不加 --gpu）
+// 同时修复原版隐患：命令注入转义、上传中断损坏旧程序、SHA256 未定义抛错、按钮并发竞态。
 (async () => {
     // ========== 配置区 ==========
-    const PLUGIN_VERSION = '1.1-fixed'
+    const PLUGIN_VERSION = '1.1-opt'
     const REPO = 'guimoyun/komari-my-agent'              // 本仓库：下载与更新均来自这里
     const KOMARI_DIR = '/data/kano_KomariAgent'
     const BIN_NAME = 'komari-agent'
@@ -140,15 +142,12 @@
         return out.trim() || '(无版本输出，但可执行)'
     }
 
-    // 探测执行权限：先在 /data 上 remount，仍不可执行则迁移到 /data/local/tmp 兜底。
+    // 探测执行权限：先在 /data 上直接执行，失败则 remount，仍不可执行则迁移到 /data/local/tmp 兜底。
     const ensureExecutable = async () => {
-        const attempts = [BIN_PATH]
-        for (const path of attempts) {
-            const ok = await runShellWithRoot(`${quote(path)} --version 2>&1 || true`)
-            if (!/Permission denied|not executable|Exec format error/i.test(String(ok.content || ''))) {
-                await runShellWithRoot(`printf '%s' ${quote(path)} > ${quote(BIN_PATH_FILE)}`)
-                return path
-            }
+        const first = await runShellWithRoot(`${quote(BIN_PATH)} --version 2>&1 || true`)
+        if (!/Permission denied|not executable|Exec format error/i.test(String(first.content || ''))) {
+            await runShellWithRoot(`printf '%s' ${quote(BIN_PATH)} > ${quote(BIN_PATH_FILE)}`)
+            return BIN_PATH
         }
         createToast('⚠️ /data 不可执行，尝试 remount...', 'yellow', 6000)
         await runShellWithRoot('mount -o remount,exec /data 2>/dev/null || true')
@@ -165,7 +164,7 @@
         return FALLBACK_BIN
     }
 
-    // 从本仓库下载：架构识别 + Release 资产 + SHA256 校验 + 版本校验，结果落到 .new
+    // 从本仓库下载：架构识别 + Release 资产 + 强制 SHA256 + 版本校验，结果落到 .new
     const downloadAgent = async () => {
         const arch = await detectArch()
         createToast(`ℹ️ 检测到架构：${arch}`, 'yellow')
@@ -570,20 +569,7 @@ esac
         }
     }
 
-    // UFI Tools 有些版本在插件脚本执行时还没完成主界面挂载；等待后再插入，保留 body 回退。
-    const waitForMount = async () => {
-        for (let i = 0; i < 40; i++) {
-            const el = document.querySelector('.functions-container')
-            if (el) return el
-            await new Promise(resolve => setTimeout(resolve, 250))
-        }
-        return document.body
-    }
-    const mount = await waitForMount()
-    if (!mount) throw new Error('找不到 UFI Tools 页面容器')
-
-    // 插入UI
-    mount.insertAdjacentHTML(mount === document.body ? 'beforeend' : 'afterend', `
+    document.querySelector('.functions-container')?.insertAdjacentHTML('afterend', `
     <div id="IFRAME_KANO_KomariAgent" style="width:100%;margin-top:10px;">
         <div class="title"><strong>Komari Agent 修复版 v${PLUGIN_VERSION}</strong>
             <div style="display:inline-block;" id="collapse_KomariAgent_btn"></div>
@@ -683,6 +669,6 @@ esac
     window.uploadKomariAgent = () => uploadBtn.onclick()
 
     await refreshUI()
-})().catch(error => {
-    if (typeof createToast === 'function') createToast(`插件加载失败：${error?.message || error}`, 'red', 8000)
-})
+})()
+
+</script>
