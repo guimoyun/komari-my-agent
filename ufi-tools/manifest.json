@@ -1,0 +1,9 @@
+{
+  "name": "Komari Agent UFI Tools 助手",
+  "version": "1.2.0",
+  "platform": "Linux",
+  "entry": "komari-agent-helper-v1.2.0.html",
+  "repository": "guimoyun/komari-my-agent",
+  "type": "ufi-tools-standalone",
+  "notKomariPanelPlugin": true
+}

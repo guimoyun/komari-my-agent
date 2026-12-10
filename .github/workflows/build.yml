@@ -36,6 +36,17 @@ jobs:
           go test ./... -skip '^(TestICMPPing|TestTCPPing|TestHTTPPing)$'
           go vet ./...
           node --test plugin/suite/script.test.cjs
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          manifest = json.loads(Path('ufi-tools/manifest.json').read_text())
+          html = Path('ufi-tools', manifest['entry']).read_text(encoding='utf-8')
+          match = re.search(r'<script>([\s\S]*?)</script>', html)
+          if not match:
+              raise SystemExit('UFI helper has no executable script')
+          Path('/tmp/ufi-helper-check.js').write_text(match.group(1), encoding='utf-8')
+          PY
+          node --check /tmp/ufi-helper-check.js
           sh -n install.sh
           bash -n build_custom.sh
           git diff --check
@@ -71,6 +82,8 @@ jobs:
         run: |
           python3 scripts/package_plugin.py
           (cd plugin/suite && sha256sum -c SHA256SUMS.txt)
+          python3 scripts/package_ufi_plugin.py
+          (cd dist && sha256sum -c UFI-TOOLS-SHA256SUMS.txt)
           python3 - <<'PY'
           import json, shutil
           from pathlib import Path
@@ -81,6 +94,13 @@ jobs:
               raise SystemExit(f'README plugin version does not match manifest: {version}')
           shutil.copy2(root / f'komari-monitor-suite-v{version}.zip', 'dist/')
           shutil.copy2(root / 'SHA256SUMS.txt', 'dist/PLUGIN-SHA256SUMS.txt')
+          ufi = json.loads(Path('ufi-tools/manifest.json').read_text())
+          ufi_readme = Path('ufi-tools/README.md').read_text()
+          root_readme = Path('README.md').read_text()
+          if f'UFI Tools 助手 v{ufi["version"]}' not in ufi_readme:
+              raise SystemExit('UFI helper README version does not match manifest')
+          if f'UFI Tools 助手 v{ufi["version"]}' not in root_readme:
+              raise SystemExit('Root README UFI helper version does not match manifest')
           PY
       - uses: actions/upload-artifact@v4
         with:
