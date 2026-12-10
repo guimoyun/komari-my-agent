@@ -36,7 +36,16 @@ jobs:
           go test ./... -skip '^(TestICMPPing|TestTCPPing|TestHTTPPing)$'
           go vet ./...
           node --test plugin/suite/script.test.cjs
-          node --check ufi-tools/komari-agent-helper-v*.js
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          entry = json.loads(Path('ufi-tools/manifest.json').read_text())['entry']
+          text = Path('ufi-tools', entry).read_text(encoding='utf-8').strip()
+          if text.startswith('<script>') and text.endswith('</script>'):
+              text = text[len('<script>'):-len('</script>')]
+          Path('/tmp/ufi-helper-check.js').write_text(text, encoding='utf-8')
+          PY
+          node --check /tmp/ufi-helper-check.js
           sh -n install.sh
           bash -n build_custom.sh
           git diff --check
