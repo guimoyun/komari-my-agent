@@ -1,5 +1,5 @@
 /*
- * Komari 监控增强插件（合并版 v3.0.7）
+ * Komari 监控增强插件（合并版 v3.0.8）
  * ---------------------------------------------------------------
  * 由两个插件合并而来，一套搞定：
  *   A. CPU 型号管理器 + 跑分链接站点配置（原 cpu-model-manager v2.0.0）
@@ -43,6 +43,11 @@ const NEW_METRIC = "temperature";            // 主题「系统温度」曲线�
 const CHART_KEYS = ["cpu.usage", "gpu.temperature", "memory.used", "load.average", "temperature"];
 
 const TEMP_MAX_AGE_MS = 180000;
+// 电量只需要覆盖前端的离线判定窗口。避免每次前端轮询都读取数小时的
+// gpu.temperature 历史，降低 public:queryMetrics 的开销。
+const BATTERY_QUERY_HOURS = 1;
+const BATTERY_QUERY_MAX_POINTS = 1000;
+const BATTERY_CACHE_TTL_MS = 10000;
 const tempCache = new Map();   // entityID -> [{t:ms, v:温度, ts:原始时间}]
 const lastTemp = new Map();    // entityID -> latest valid sample, retained across outages
 const nodeOnlineState = new Map(); // entityID -> latest panel online status
@@ -147,9 +152,10 @@ function metricSeriesFromResult(res) {
   return walk(res, 0) || [];
 }
 
-function batteryEntityId(series) {
+function batteryEntityId(series, point) {
   return String(series?.entity_id ?? series?.entityID ?? series?.uuid ?? series?.client ??
-    series?.node_id ?? series?.id ?? "");
+    series?.node_id ?? series?.id ?? point?.entity_id ?? point?.entityID ?? point?.uuid ??
+    point?.client ?? point?.node_id ?? "");
 }
 
 function batteryDeviceName(point, series) {
@@ -163,16 +169,20 @@ function batteryDeviceName(point, series) {
 async function refreshBatterySeries(hours) {
   try {
     const res = await server.call("public:queryMetrics", {
-      metric_key: SRC_METRIC, hours: hours || 6, max_points: 2000,
+      metric_key: SRC_METRIC, hours: hours || BATTERY_QUERY_HOURS,
+      max_points: BATTERY_QUERY_MAX_POINTS,
       tags: { device_name: BATT_FAKE },
     });
     const next = {};
     for (const series of metricSeriesFromResult(res)) {
-      const uuid = batteryEntityId(series);
-      if (!uuid) continue;
       for (const point of (Array.isArray(series?.points) ? series.points : [])) {
         const device = batteryDeviceName(point, series);
-        if (device && String(device).toLowerCase() !== BATT_FAKE.toLowerCase()) continue;
+        // The tag filter is an optimisation, not an integrity boundary. Some
+        // panel versions ignore it or omit tags from unrelated GPU series, so
+        // an unlabelled point must never be treated as a battery percentage.
+        if (!device || String(device).toLowerCase() !== BATT_FAKE.toLowerCase()) continue;
+        const uuid = batteryEntityId(series, point);
+        if (!uuid) continue;
         const time = tempNormTime(point?.time ?? point?.timestamp ?? point?.ts);
         const level = Number(point?.value);
         if (!isFinite(time) || !isFinite(level) || level < 0 || level > 100) continue;
@@ -205,9 +215,9 @@ async function refreshBatterySeries(hours) {
 
 async function ensureBatteryCache(hours) {
   if (batteryRefreshInFlight) return batteryRefreshInFlight;
-  if (batteryCacheFetchedAt && Date.now() - batteryCacheFetchedAt <= 10000) return;
+  if (batteryCacheFetchedAt && Date.now() - batteryCacheFetchedAt <= BATTERY_CACHE_TTL_MS) return;
   batteryCacheFetchedAt = Date.now();
-  batteryRefreshInFlight = refreshBatterySeries(hours || 6).finally(() => { batteryRefreshInFlight = null; });
+  batteryRefreshInFlight = refreshBatterySeries(hours || BATTERY_QUERY_HOURS).finally(() => { batteryRefreshInFlight = null; });
   await batteryRefreshInFlight;
 }
 
@@ -1042,13 +1052,13 @@ function load() {
   // ---------- Agent 电量查询 ----------
   // Agent --battery 通过 gpu.temperature(device_name=Battery) 上报百分比。
   server.route("GET", "/api/cpu-model/battery-public", async function (req, res) {
-    await ensureBatteryCache(6);
+    await ensureBatteryCache(BATTERY_QUERY_HOURS);
     return json(res, 200, { battery: batteryResponse(req), now: Date.now(), source: "agent" });
   });
 
   server.route("GET", "/api/cpu-model/battery-admin", async function (req, res) {
     if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
-    await ensureBatteryCache(6);
+    await ensureBatteryCache(BATTERY_QUERY_HOURS);
     return json(res, 200, { battery: batteryMap, now: Date.now(), source: "agent" });
   });
 
@@ -1057,7 +1067,7 @@ function load() {
 
   console.log("[cpu-model] 合并版已加载：映射 " + Object.keys(cpuMap).length + " 条，跑分站点 " + bench.defaultSite + "，温度模块就绪");
   ensureTempCache(6); // 预热温度缓存
-  ensureBatteryCache(6); // 预热 Agent 电量缓存
+  ensureBatteryCache(BATTERY_QUERY_HOURS); // 预热 Agent 电量缓存
 }
 
 function unload() {

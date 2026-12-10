@@ -270,6 +270,21 @@ test('Agent battery metrics support nested query results and UUID-scoped public 
   assert.deepEqual(noUuid.battery, {});
 });
 
+test('battery cache ignores unlabelled GPU points and accepts point-level UUIDs', async () => {
+  const now = Date.now();
+  const {context} = fixture(async () => ({series:[
+    {metric_key:'gpu.temperature',entity_id:'gpu-node',points:[
+      {time:new Date(now).toISOString(),value:91},
+    ]},
+    {metric_key:'gpu.temperature',points:[
+      {entity_id:'battery-node',tags:{device_name:'Battery'},time:new Date(now).toISOString(),value:63},
+    ]},
+  ]}));
+  await vm.runInContext('refreshBatterySeries(1)', context);
+  assert.equal(vm.runInContext("batteryMap['gpu-node']", context), undefined);
+  assert.equal(vm.runInContext("batteryMap['battery-node'].level", context), 63);
+});
+
 test('offline latest-status response restores stale CPU temperature', () => {
   const {context} = fixture(async () => ({series:[]}));
   vm.runInContext(`

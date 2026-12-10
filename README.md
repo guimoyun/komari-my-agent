@@ -8,9 +8,9 @@ Linux CPU/SoC 温度、电量采集 + Komari 面板监控增强插件。Agent �
 | --- | --- | --- |
 | **Agent v1.0.5** | [![Latest Agent release](https://img.shields.io/github/v/release/guimoyun/komari-my-agent?label=Agent&sort=semver)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [全部系统和架构](https://github.com/guimoyun/komari-my-agent/releases/latest) |
 | **UFI Tools 助手 v1.1-opt** | Linux 独立助手 | [下载 JS](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-agent-helper-v1.1-opt.js) · [使用说明](ufi-tools/README.md) |
-| **面板插件 v3.0.7** | [![Plugin v3.0.7](https://img.shields.io/badge/plugin-v3.0.7-blue)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [下载插件 ZIP](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-monitor-suite-v3.0.7.zip) |
+| **面板插件 v3.0.8** | [![Plugin v3.0.8](https://img.shields.io/badge/plugin-v3.0.8-blue)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [下载插件 ZIP](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-monitor-suite-v3.0.8.zip) |
 
-Agent v1.0.5、UFI Tools 助手 v1.1-opt 和 Komari 面板插件 v3.0.7 在同一仓库和 Release 中发布。UFI 助手是用户提供的 UFI Tools JavaScript 插件 v1.1-opt，按原文件发布，**不是 Komari 面板插件**。Agent 版本以 GitHub Release 标签为准，标签会写入二进制并由 `--version` 显示；Snapshot 构建显示其 Snapshot 标签，并只跟踪最新 Snapshot。面板插件和 UFI 助手保留各自独立版本号，都会随 Agent Release 一并发布。
+Agent v1.0.5、UFI Tools 助手 v1.1-opt 和 Komari 面板插件 v3.0.8 在同一仓库和 Release 中发布。UFI 助手是用户提供的 UFI Tools JavaScript 插件 v1.1-opt，按原文件发布，**不是 Komari 面板插件**。Agent 版本以 GitHub Release 标签为准，标签会写入二进制并由 `--version` 显示；Snapshot 构建显示其 Snapshot 标签，并只跟踪最新 Snapshot。面板插件和 UFI 助手保留各自独立版本号，都会随 Agent Release 一并发布。
 
 - [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
 - [UFI Tools 助手说明](ufi-tools/README.md)：Linux 安装、更新按钮、电池显示和权限说明。
