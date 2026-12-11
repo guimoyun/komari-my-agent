@@ -145,18 +145,11 @@ func GenerateReport() []byte {
 	}
 	// 基础模式下，GPU信息已在basicInfo中处理
 
-	// === 假设备注入（借道 GPU 温度通道）===
-	// 温度与电量统一收集后一次写入，避免多个假设备互相覆盖。
-	// 插件按 device_name 区分：CPU_Temp=CPU温度，Battery=电量百分比。
+	// CPU 温度继续使用 GPU 温度通道，供兼容现有面板温度插件读取。
+	// 电池状态通过独立能力心跳上报，避免混入 GPU 温度指标。
 	virtualDevs := []gpuDeviceReport{}
 	if cpuTemp := unit.CPUTemperature(); cpuTemp > 0 {
 		virtualDevs = append(virtualDevs, gpuDeviceReport{Name: "CPU_Temp", Temperature: cpuTemp})
-	}
-	// 合并插件直接读取 Agent 的 Battery 指标；默认开启，可用 --battery=false 关闭。
-	if flags.EnableBattery {
-		if batt := unit.BatteryLevel(); batt >= 0 {
-			virtualDevs = append(virtualDevs, gpuDeviceReport{Name: "Battery", Temperature: batt})
-		}
 	}
 	if len(virtualDevs) > 0 {
 		switch g := data.GPU.(type) {

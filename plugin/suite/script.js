@@ -1,5 +1,5 @@
 /*
- * Komari 监控增强插件（合并版 v3.0.8）
+ * Komari 监控增强插件（合并版 v3.1.0）
  * ---------------------------------------------------------------
  * 由两个插件合并而来，一套搞定：
  *   A. CPU 型号管理器 + 跑分链接站点配置（原 cpu-model-manager v2.0.0）
@@ -7,8 +7,7 @@
  *
  * 合并要点：两个插件原本都挂 /api/rpc2 的 response hook，合并为单一 hook，
  * 先做 cpu_name 改写，再做温度注入/回填，避免双 hook 互相覆盖。
- * 电量直接读取 Agent 的 Battery 虚拟设备指标，并额外从 GPU 曲线剔除借道的
- * CPU_Temp 与 Battery 假设备，防止电量数值污染显卡温度曲线。
+ * Agent 通过独立能力心跳上报电池与温度能力；电量不再伪装成 GPU 指标。
  */
 
 /*
@@ -28,33 +27,22 @@ const path = require("path");
 /* ============================================================
  * 零、CPU 温度独立显示模块（原 cpu-temp-report 合并入）
  * ------------------------------------------------------------
- * 数据流：乙机 Agent 读 CPU 温度 -> 伪装成 GPU 设备 CPU_Temp 上报
- *   -> 服务端 gpu.temperature 指标(device_name=CPU_Temp)
- *   -> 本插件 queryMetrics 查出历史点缓存
- *   -> 拦截图表响应注入 temperature 指标（主题「系统温度」独立曲线）
- *   -> 从 GPU 曲线剔除 CPU_Temp 与 Battery 假设备
- *   -> 回填详情页卡片的 temp 字段
- * Agent 电量：gpu.temperature(device_name=Battery) -> 电量徽章
+ * 数据流：Agent 读 CPU 温度 -> 兼容上报 CPU_Temp 指标 -> 插件注入独立 temperature 曲线。
+ * 电量与能力状态走独立 capabilities 心跳，前端和后台各自显示。
  * ============================================================ */
 const TEMP_FAKE = "CPU_Temp";
-const BATT_FAKE = "Battery";                 // Agent 借道上报的电量假设备（需从 GPU 曲线剔除）
+const BATT_FAKE = "Battery"; // legacy metric, always removed from GPU charts
 const SRC_METRIC = "gpu.temperature";        // Agent 借道的指标
 const NEW_METRIC = "temperature";            // 主题「系统温度」曲线真正读的指标
 const CHART_KEYS = ["cpu.usage", "gpu.temperature", "memory.used", "load.average", "temperature"];
 
 const TEMP_MAX_AGE_MS = 180000;
-// 电量只需要覆盖前端的离线判定窗口。避免每次前端轮询都读取数小时的
-// gpu.temperature 历史，降低 public:queryMetrics 的开销。
-const BATTERY_QUERY_HOURS = 1;
-const BATTERY_QUERY_MAX_POINTS = 1000;
-const BATTERY_CACHE_TTL_MS = 10000;
+const CAPABILITY_STALE_MS = 180000;
 const tempCache = new Map();   // entityID -> [{t:ms, v:温度, ts:原始时间}]
 const lastTemp = new Map();    // entityID -> latest valid sample, retained across outages
 const nodeOnlineState = new Map(); // entityID -> latest panel online status
 let tempCacheFetchedAt = 0;
 let tempRefreshInFlight = null;
-let batteryCacheFetchedAt = 0;
-let batteryRefreshInFlight = null;
 
 function tempNormTime(x) {
   if (x == null) return NaN;
@@ -152,75 +140,6 @@ function metricSeriesFromResult(res) {
   return walk(res, 0) || [];
 }
 
-function batteryEntityId(series, point) {
-  return String(series?.entity_id ?? series?.entityID ?? series?.uuid ?? series?.client ??
-    series?.node_id ?? series?.id ?? point?.entity_id ?? point?.entityID ?? point?.uuid ??
-    point?.client ?? point?.node_id ?? "");
-}
-
-function batteryDeviceName(point, series) {
-  return point?.tags?.device_name ?? point?.device_name ?? point?.labels?.device_name
-    ?? series?.tags?.device_name ?? series?.tag?.device_name ?? series?.labels?.device_name;
-}
-
-// Agent --battery reports the percentage through the existing gpu.temperature
-// metric using device_name=Battery. Keep the latest sample per node in memory;
-// an empty query while a node is offline must not erase its last-known value.
-async function refreshBatterySeries(hours) {
-  try {
-    const res = await server.call("public:queryMetrics", {
-      metric_key: SRC_METRIC, hours: hours || BATTERY_QUERY_HOURS,
-      max_points: BATTERY_QUERY_MAX_POINTS,
-      tags: { device_name: BATT_FAKE },
-    });
-    const next = {};
-    for (const series of metricSeriesFromResult(res)) {
-      for (const point of (Array.isArray(series?.points) ? series.points : [])) {
-        const device = batteryDeviceName(point, series);
-        // The tag filter is an optimisation, not an integrity boundary. Some
-        // panel versions ignore it or omit tags from unrelated GPU series, so
-        // an unlabelled point must never be treated as a battery percentage.
-        if (!device || String(device).toLowerCase() !== BATT_FAKE.toLowerCase()) continue;
-        const uuid = batteryEntityId(series, point);
-        if (!uuid) continue;
-        const time = tempNormTime(point?.time ?? point?.timestamp ?? point?.ts);
-        const level = Number(point?.value);
-        if (!isFinite(time) || !isFinite(level) || level < 0 || level > 100) continue;
-        const old = next[uuid];
-        if (!old || time >= old.ts) {
-          next[uuid] = {
-            level: Math.round(level),
-            charging: false,
-            ts: time,
-            updatedText: "更新于 " + new Date(time).toLocaleString(),
-            source: "agent",
-          };
-        }
-      }
-    }
-    for (const [uuid, value] of Object.entries(next)) {
-      const previous = batteryMap[uuid];
-      // A delayed query must never move the displayed value backwards.
-      if (!previous || !isFinite(Number(previous.ts)) || value.ts >= Number(previous.ts)) {
-        batteryMap[uuid] = value;
-      }
-    }
-    batteryCacheFetchedAt = Date.now();
-    return true;
-  } catch (e) {
-    console.log("[cpu-model] Agent 电量 queryMetrics 失败: " + (e && e.message));
-    return false;
-  }
-}
-
-async function ensureBatteryCache(hours) {
-  if (batteryRefreshInFlight) return batteryRefreshInFlight;
-  if (batteryCacheFetchedAt && Date.now() - batteryCacheFetchedAt <= BATTERY_CACHE_TTL_MS) return;
-  batteryCacheFetchedAt = Date.now();
-  batteryRefreshInFlight = refreshBatterySeries(hours || BATTERY_QUERY_HOURS).finally(() => { batteryRefreshInFlight = null; });
-  await batteryRefreshInFlight;
-}
-
 function isVirtualDevice(o, name) {
   const tags = o?.tags ?? o?.tag ?? o?.labels ?? {};
   const n = String(tags.device_name ?? tags.gpu_name ?? tags.name ?? "");
@@ -238,6 +157,8 @@ function isOfflineNode(o, uuid) {
 }
 
 function latestTempFor(uuid) {
+  const capability = capabilityMap && capabilityMap[uuid];
+  if (capability && capability.temperature && capability.temperature.available === false) return null;
   const direct = lastTemp.get(uuid);
   if (direct) return direct;
   const arr = tempCache.get(uuid) || [];
@@ -292,7 +213,7 @@ function getSeriesContainers(obj) {
   return found;
 }
 
-// 拦截图表响应：注入 temperature + 剔除 GPU 曲线里的 CPU_Temp 与 Battery
+// 拦截图表响应：注入独立 temperature 曲线并移除 CPU_Temp 假设备
 async function rewriteMetricsResponse(res, req) {
   await ensureTempCache(6);
   const obj = tempParseBody(res.body);
@@ -333,7 +254,9 @@ async function rewriteMetricsResponse(res, req) {
         return String(device || "").toLowerCase() === TEMP_FAKE.toLowerCase() &&
           Number(p.value) > 0 && Number(p.value) < 150;
       });
-      if (pts.length) directTemps.set(entity, (directTemps.get(entity) || []).concat(pts));
+      if (pts.length && !(capabilityMap[entity]?.temperature?.available === false)) {
+        directTemps.set(entity, (directTemps.get(entity) || []).concat(pts));
+      }
     }
     // ① 剔除 GPU 温度序列里的假设备（CPU_Temp 温度 + Battery 电量）
     const gpuKept = [];
@@ -562,9 +485,9 @@ function onWsSend(ctx, msg) {
  * ============================================================ */
 const BENCH_FILE = path.join(__storageDir__, "bench-config.json");
 const RATING_FILE = path.join(__storageDir__, "rating.json");
+const CAPABILITY_FILE = path.join(__storageDir__, "battery.json");
 let ratingMap = {}; // { "<uuid>": { tier: "C", label: "入门 ARM 级" } }
-// { "<uuid>": { level: 70, charging: false, ts, updatedText, source: "agent" } }
-let batteryMap = {};
+let capabilityMap = {}; // schema 2: UUID -> received capability heartbeat
 
 function loadRating() {
   try {
@@ -588,7 +511,118 @@ function saveRating() {
   }
 }
 
-// 电量不再落盘，也不再接受独立脚本 POST；数据始终来自 Agent 的 Battery 指标。
+function loadCapabilities() {
+  try {
+    if (!fs.existsSync(CAPABILITY_FILE)) return;
+    const parsed = JSON.parse(fs.readFileSync(CAPABILITY_FILE, "utf8"));
+    // Deliberately ignore pre-capability battery files so an old value cannot
+    // survive forever after a device is replaced or loses its battery.
+    capabilityMap = parsed && parsed.schema === 2 && parsed.nodes && typeof parsed.nodes === "object"
+      ? parsed.nodes : {};
+  } catch (e) {
+    console.log("[cpu-model] 读取能力状态失败: " + e.message);
+    capabilityMap = {};
+  }
+}
+
+function saveCapabilities() {
+  const tmp = CAPABILITY_FILE + ".tmp";
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({schema: 2, nodes: capabilityMap}, null, 2), "utf8");
+    fs.renameSync(tmp, CAPABILITY_FILE);
+    return true;
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    console.log("[cpu-model] 保存能力状态失败: " + e.message);
+    return false;
+  }
+}
+
+function principalAgentUUID(req) {
+  const p = req && req.context && req.context.principal;
+  if (!p) return "";
+  for (const key of ["uuid", "client_id", "clientId", "node_id", "nodeId", "subject", "id"]) {
+    if (typeof p[key] === "string" && p[key].trim()) return p[key].trim();
+  }
+  return "";
+}
+
+function isAgentPrincipal(req) {
+  const p = req && req.context && req.context.principal;
+  if (!p) return false;
+  const type = String(p.type || p.kind || p.principal_type || "").toLowerCase();
+  // Depending on the panel version, token-authenticated agents are exposed
+  // as `agent`, `client`, or an API-key principal carrying a client UUID.
+  return type === "agent" || type === "client" || p.is_agent === true ||
+    (type === "api_key" && !!principalAgentUUID(req));
+}
+
+function capabilityUUID(req, body) {
+  const principalUUID = principalAgentUUID(req);
+  const bodyUUID = typeof body.uuid === "string" ? body.uuid.trim() : "";
+  if (principalUUID && bodyUUID && principalUUID !== bodyUUID) return {error: "uuid 与认证设备不一致"};
+  if (principalUUID) return {uuid: principalUUID};
+  if (isAgentPrincipal(req) && bodyUUID) return {uuid: bodyUUID};
+  return {error: "无法确认 Agent 设备身份"};
+}
+
+function normalizeCapability(body) {
+  const normalize = (value, kind) => {
+    const available = value && value.available === true;
+    if (!available) return {available: false, reason: String(value && value.reason || (kind === "battery" ? "not_present" : "not_detected"))};
+    if (kind === "battery") {
+      const level = Number(value.level);
+      if (!Number.isFinite(level) || level < 0 || level > 100) throw new Error("电量 level 无效");
+      const status = String(value.status || (value.charging ? "charging" : "unknown"));
+      return {available: true, level: Math.round(level), charging: value.charging === true, status};
+    }
+    return {available: true};
+  };
+  return {
+    battery: normalize(body.battery, "battery"),
+    temperature: normalize(body.temperature, "temperature"),
+    agent_version: typeof body.agent_version === "string" ? body.agent_version.slice(0, 64) : "",
+  };
+}
+
+function publicBatteryMap() {
+  const now = Date.now(), result = {};
+  for (const [uuid, node] of Object.entries(capabilityMap)) {
+    const b = node && node.battery;
+    if (!b || b.available !== true) continue;
+    result[uuid] = {level: b.level, charging: b.charging === true, status: b.status || "unknown",
+      ts: Number(node.received_at || node.last_heartbeat || 0),
+      stale: now - Number(node.received_at || node.last_heartbeat || 0) > CAPABILITY_STALE_MS,
+      source: "agent"};
+  }
+  return result;
+}
+
+function publicCapabilities() {
+  const now = Date.now(), out = {};
+  for (const [uuid, node] of Object.entries(capabilityMap)) {
+    const ts = Number(node && (node.received_at || node.last_heartbeat) || 0);
+    out[uuid] = Object.assign({}, node, {stale: !ts || now - ts > CAPABILITY_STALE_MS});
+  }
+  return out;
+}
+
+// Agent capability heartbeat. Authentication identifies the UUID; body UUID is
+// optional and can only confirm that identity.
+function handleCapabilities(req, res) {
+  if (!isAgentPrincipal(req)) return json(res, 401, {error: "需要 Agent 认证"});
+  let body;
+  try { body = JSON.parse(req.body || "{}"); } catch (e) { return json(res, 400, {error: "JSON 解析失败"}); }
+  const identity = capabilityUUID(req, body);
+  if (identity.error) return json(res, 403, {error: identity.error});
+  let cap;
+  try { cap = normalizeCapability(body); } catch (e) { return json(res, 400, {error: e.message}); }
+  const now = Date.now();
+  capabilityMap[identity.uuid] = {last_heartbeat: now, received_at: now, reported_at: body.reported_at || null,
+    agent_version: cap.agent_version, battery: cap.battery, temperature: cap.temperature};
+  if (!saveCapabilities()) return json(res, 500, {error: "写入能力状态失败"});
+  return json(res, 200, {ok: true, uuid: identity.uuid, received_at: now});
+}
 
 function defaultBench() {
   return {
@@ -928,25 +962,20 @@ function requestedBatteryUUID(req) {
     const pair = query.split("&").find((part) => part.split("=", 1)[0] === "uuid");
     if (!pair) return "";
     return decodeURIComponent(pair.slice(pair.indexOf("=") + 1).replace(/\+/g, " "));
-  } catch (e) {
-    return "";
-  }
+  } catch (e) { return ""; }
 }
 
 function batteryResponse(req) {
   const uuid = requestedBatteryUUID(req);
-  // The browser always supplies the current detail-page UUID. Do not expose
-  // every node's battery value through the public endpoint when it is absent.
   if (!uuid) return {};
-  return Object.prototype.hasOwnProperty.call(batteryMap, uuid)
-    ? { [uuid]: batteryMap[uuid] }
-    : {};
+  const all = publicBatteryMap();
+  return Object.prototype.hasOwnProperty.call(all, uuid) ? {[uuid]: all[uuid]} : {};
 }
-
 function load() {
   loadMap();
   loadBench();
   loadRating();
+  loadCapabilities();
 
   // 改写 /rpc2 下发数据（HTTP 与 WebSocket 都覆盖）
   server.hook("response", "/api/rpc2", onHttpResponse);
@@ -1049,17 +1078,14 @@ function load() {
     return json(res, 200, { config: bench, rating: ratingMap });
   });
 
-  // ---------- Agent 电量查询 ----------
-  // Agent --battery 通过 gpu.temperature(device_name=Battery) 上报百分比。
-  server.route("GET", "/api/cpu-model/battery-public", async function (req, res) {
-    await ensureBatteryCache(BATTERY_QUERY_HOURS);
-    return json(res, 200, { battery: batteryResponse(req), now: Date.now(), source: "agent" });
+  // ---------- Agent 能力心跳与电量查询 ----------
+  server.route("POST", "/api/cpu-model/capabilities", handleCapabilities);
+  server.route("GET", "/api/cpu-model/battery-public", function (req, res) {
+    return json(res, 200, {battery: batteryResponse(req), now: Date.now(), source: "agent"});
   });
-
-  server.route("GET", "/api/cpu-model/battery-admin", async function (req, res) {
-    if (!isAdmin(req)) return json(res, 403, { error: "需要管理员登录" });
-    await ensureBatteryCache(BATTERY_QUERY_HOURS);
-    return json(res, 200, { battery: batteryMap, now: Date.now(), source: "agent" });
+  server.route("GET", "/api/cpu-model/battery-admin", function (req, res) {
+    if (!isAdmin(req)) return json(res, 403, {error: "需要管理员登录"});
+    return json(res, 200, {battery: publicBatteryMap(), capabilities: publicCapabilities(), now: Date.now(), source: "agent"});
   });
 
   // ---------- 注入前端脚本 ----------
@@ -1067,14 +1093,12 @@ function load() {
 
   console.log("[cpu-model] 合并版已加载：映射 " + Object.keys(cpuMap).length + " 条，跑分站点 " + bench.defaultSite + "，温度模块就绪");
   ensureTempCache(6); // 预热温度缓存
-  ensureBatteryCache(BATTERY_QUERY_HOURS); // 预热 Agent 电量缓存
 }
 
 function unload() {
   tempCache.clear();
   lastTemp.clear();
   nodeOnlineState.clear();
-  batteryMap = {};
-  batteryCacheFetchedAt = 0;
+  capabilityMap = {};
   console.log("[cpu-model] 合并版已卸载");
 }

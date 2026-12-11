@@ -16,7 +16,7 @@ function fixture(call, options = {}) {
         routes.set(key, handler);
       },
     } : require(name),
-    __storageDir__: '/unused',
+    __storageDir__: fs.mkdtempSync(path.join('/tmp', 'komari-suite-test-')),
     console: { log() {} },
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'script.js'), 'utf8'), context);
@@ -242,47 +242,47 @@ test('empty temperature refresh preserves the last valid per-node sample', async
   assert.equal(vm.runInContext("tempCache.get('node-1').length",context),1);
 });
 
-test('Agent battery metrics support nested query results and UUID-scoped public reads', async () => {
-  const now = Date.now();
-  const {context, routes} = fixture(async () => ({data:{payload:{result:{series:[
-    {metric_key:'gpu.temperature',entity_id:'node-1',tags:{device_name:'Battery'},points:[
-      {time:new Date(now-60000).toISOString(),value:42},
-      {time:new Date(now).toISOString(),value:68},
-    ]},
-    {metric_key:'gpu.temperature',entity_id:'node-2',tags:{device_name:'Battery'},points:[
-      {time:new Date(now).toISOString(),value:0},
-    ]},
-  ]}}}}));
-  await vm.runInContext('refreshBatterySeries(6)', context);
-  assert.equal(vm.runInContext("batteryMap['node-1'].level", context), 68);
-  assert.equal(vm.runInContext("batteryMap['node-2'].level", context), 0);
-
+test('capability heartbeat authenticates UUID, stores battery and temperature independently', async () => {
+  const {context, routes} = fixture(async () => ({}));
   vm.runInContext('load()', context);
-  const handler = routes.get('GET /api/cpu-model/battery-public');
-  const invoke = (url) => new Promise(async (resolve) => {
-    const res = { setHeader() {}, end(body) { resolve(JSON.parse(body)); } };
-    await handler({url}, res);
+  const handler = routes.get('POST /api/cpu-model/capabilities');
+  const invoke = (principal, body) => new Promise(async (resolve) => {
+    const res = {setHeader() {}, end(bodyText) {resolve({code: res.statusCode, body: JSON.parse(bodyText)});}};
+    await handler({context:{principal}, body: JSON.stringify(body)}, res);
   });
-  const one = await invoke('/api/cpu-model/battery-public?uuid=node-1');
-  assert.deepEqual(Object.keys(one.battery), ['node-1']);
-  assert.equal(one.battery['node-1'].level, 68);
-  const noUuid = await invoke('/api/cpu-model/battery-public');
-  assert.deepEqual(noUuid.battery, {});
+  let result = await invoke({type:'agent', uuid:'node-1'}, {
+    battery:{available:true,level:0,charging:true,status:'charging'}, temperature:{available:true}, agent_version:'1.1.0'
+  });
+  assert.equal(result.code, 200);
+  assert.equal(vm.runInContext("capabilityMap['node-1'].battery.level", context), 0);
+  assert.equal(vm.runInContext("capabilityMap['node-1'].temperature.available", context), true);
+  const publicHandler = routes.get('GET /api/cpu-model/battery-public');
+  result = await new Promise(async resolve => {
+    const res = {setHeader() {}, end(bodyText) {resolve(JSON.parse(bodyText));}};
+    await publicHandler({url:'/api/cpu-model/battery-public?uuid=node-1'}, res);
+  });
+  assert.equal(result.battery['node-1'].level, 0);
+  assert.equal(result.battery['node-1'].charging, true);
 });
 
-test('battery cache ignores unlabelled GPU points and accepts point-level UUIDs', async () => {
-  const now = Date.now();
-  const {context} = fixture(async () => ({series:[
-    {metric_key:'gpu.temperature',entity_id:'gpu-node',points:[
-      {time:new Date(now).toISOString(),value:91},
-    ]},
-    {metric_key:'gpu.temperature',points:[
-      {entity_id:'battery-node',tags:{device_name:'Battery'},time:new Date(now).toISOString(),value:63},
-    ]},
-  ]}));
-  await vm.runInContext('refreshBatterySeries(1)', context);
-  assert.equal(vm.runInContext("batteryMap['gpu-node']", context), undefined);
-  assert.equal(vm.runInContext("batteryMap['battery-node'].level", context), 63);
+test('capability heartbeat clears removed hardware and rejects UUID spoofing', async () => {
+  const {context, routes} = fixture(async () => ({}));
+  vm.runInContext('load()', context);
+  const handler = routes.get('POST /api/cpu-model/capabilities');
+  const invoke = (principal, body) => new Promise(async resolve => {
+    const res = {setHeader() {}, end(bodyText) {resolve({code:res.statusCode, body:JSON.parse(bodyText)});}};
+    await handler({context:{principal}, body:JSON.stringify(body)}, res);
+  });
+  await invoke({type:'agent',uuid:'node-1'}, {battery:{available:true,level:55},temperature:{available:true}});
+  vm.runInContext("lastTemp.set('node-1', {t:Date.now(), v:61})", context);
+  const removed = await invoke({type:'agent',uuid:'node-1'}, {
+    uuid:'node-1', battery:{available:false,reason:'not_present'}, temperature:{available:false,reason:'not_detected'}
+  });
+  assert.equal(removed.code, 200);
+  assert.equal(Object.keys(vm.runInContext('publicBatteryMap()', context)).length, 0);
+  assert.equal(vm.runInContext("latestTempFor('node-1')", context), null);
+  const spoof = await invoke({type:'agent',uuid:'node-1'}, {uuid:'node-2',battery:{available:true,level:99},temperature:{available:false}});
+  assert.equal(spoof.code, 403);
 });
 
 test('offline latest-status response restores stale CPU temperature', () => {

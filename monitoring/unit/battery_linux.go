@@ -25,6 +25,35 @@ func BatteryLevel() float64 {
 	return batteryFromAcpi()
 }
 
+// BatteryStatus returns the sysfs charging state when available. The battery
+// percentage may still be available through acpi when status is unavailable.
+func BatteryStatus() (charging bool, status string) {
+	entries, err := os.ReadDir("/sys/class/power_supply")
+	if err != nil {
+		return false, "unknown"
+	}
+	for _, e := range entries {
+		if !strings.Contains(strings.ToLower(e.Name()), "bat") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join("/sys/class/power_supply", e.Name(), "status"))
+		if err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(string(b))) {
+		case "charging":
+			return true, "charging"
+		case "discharging":
+			return false, "discharging"
+		case "full":
+			return false, "full"
+		case "not charging":
+			return false, "not_charging"
+		}
+	}
+	return false, "unknown"
+}
+
 func batteryFromSysfs() float64 {
 	return batteryFromSysfsAt("/sys/class/power_supply")
 }

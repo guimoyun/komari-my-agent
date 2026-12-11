@@ -129,6 +129,10 @@ var RootCmd = &cobra.Command{
 			})
 		}
 		go server.DoUploadBasicInfoWorks()
+		if err := server.UpdateCapabilities(); err != nil {
+			log.Println("Error uploading capability heartbeat:", err)
+		}
+		go server.DoUploadCapabilitiesWorks(stopCtx)
 		for {
 			server.UpdateBasicInfo()
 			server.EstablishWebSocketConnection(func() {

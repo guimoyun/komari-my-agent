@@ -173,7 +173,7 @@
 
     <!-- ============ 面板三：电量显示 ============ -->
     <div class="pane" id="pane-battery">
-      <p class="hint">电量由 Agent 的 <code>--battery</code> 采集并随 Agent 指标上报，插件直接读取并显示，不需要额外的电量脚本、令牌或定时任务。设备最近 3 分钟没有新的 Agent 电量指标时显示为离线。</p>
+      <p class="hint">电量和温度能力由 Agent 每 60 秒通过独立心跳上报。没有电池的设备显示“无电池”；有电池但心跳超过 3 分钟时保留最后电量并显示离线。温度曲线单独走 CPU_Temp 兼容链路。</p>
 
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
         <strong style="font-size:13px">Agent 电量状态</strong>
@@ -466,6 +466,7 @@
 
   /* ---------- 面板三：Agent 电量显示 ---------- */
   var battData = {};
+  var capabilityData = {};
   function battColor(level) {
     if (level <= 15) return "#ef4444";
     if (level <= 35) return "#f59e0b";
@@ -478,17 +479,20 @@
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
       var b = battData[n.uuid];
+      var cap = capabilityData[n.uuid];
+      var noBattery = !!(cap && cap.battery && cap.battery.available === false);
       var lvl = b && typeof b.level === "number" ? Math.max(0, Math.min(100, Math.round(b.level))) : null;
       var color = lvl == null ? "#888" : battColor(lvl);
       var bar = lvl == null ? "" :
         '<div style="height:5px;border-radius:9999px;background:rgba(148,163,184,.2);width:80px;overflow:hidden;display:inline-block;vertical-align:middle;margin-left:6px">' +
           '<div style="height:100%;background:' + color + ';width:' + lvl + '%"></div></div>';
-      var lvlText = lvl == null ? '<span style="color:#888">未采集</span>' :
-        '<span style="color:' + color + ';font-weight:600">' + lvl + '%</span>' + bar;
+      var charging = !!(b && b.charging);
+      var lvlText = noBattery ? '<span style="color:#888">无电池</span>' : (lvl == null ? '<span style="color:#888">未采集</span>' :
+        '<span style="color:' + color + ';font-weight:600">' + lvl + '%</span>' + (charging ? ' <span style="color:#22c55e">⚡充电中</span>' : '') + bar);
       var online = !!(b && b.ts && (battNow - b.ts) <= 180000);
-      var status = lvl == null ? '<span style="color:#888">未采集</span>' :
-        (online ? '<span style="color:#22c55e">● 在线</span>' : '<span style="color:#ef4444">● 离线</span>');
-      var upd = b && b.ts ? new Date(b.ts).toLocaleString() : "-";
+      var status = noBattery ? '<span style="color:#888">—</span>' : (lvl == null ? '<span style="color:#888">未采集</span>' :
+        (online ? '<span style="color:#22c55e">● 在线</span>' : '<span style="color:#ef4444">● 离线</span>'));
+      var upd = b && b.ts ? new Date(b.ts).toLocaleString() : (cap && cap.received_at ? new Date(cap.received_at).toLocaleString() : "-");
       h += "<tr style=\"border-bottom:1px solid rgba(128,128,128,.15)\">" +
         "<td style=\"padding:6px 8px\">" + esc(n.name) + "</td>" +
         "<td style=\"padding:6px 8px;font-family:ui-monospace,monospace;font-size:11px;overflow-wrap:anywhere;max-width:180px\">" + esc(n.uuid) + "</td>" +
@@ -502,6 +506,7 @@
   function loadBatt() {
     return api(API_BATT_ADMIN).then(function (r) {
       battData = r.battery || {};
+      capabilityData = r.capabilities || {};
       battNow = r.now || Date.now();
       renderBatt();
     }).catch(function (e) { setMsg("battMsg", "加载失败：" + e.message, "err"); });
