@@ -1,6 +1,6 @@
 # Agent 能力心跳与面板显示
 
-当前方案由 Agent 独立上报电池和温度能力，面板插件分别保存和显示两种能力。设备没有电池或温度传感器时，Agent 明确发送 `available:false`，不会生成伪造卡片。
+当前方案由 Agent 独立上报电池和温度能力，面板插件分别保存和显示两种能力。设备没有电池或温度传感器时，Agent 明确发送 `available:false`，不会生成伪造卡片。正式版 Agent 从 `v1.0.6` 开始支持此能力心跳；协议、采集逻辑和排障详见[能力心跳技术设计](能力心跳技术设计.md)。
 
 ## 接口
 
@@ -14,7 +14,7 @@ Content-Type: application/json
 ```json
 {
   "reported_at": "2026-12-11T00:00:00Z",
-  "agent_version": "1.1.0",
+  "agent_version": "v1.0.6",
   "battery": {"available": true, "level": 68, "charging": true, "status": "charging"},
   "temperature": {"available": true}
 }

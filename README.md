@@ -8,11 +8,13 @@ Linux CPU/SoC 温度、电量采集 + Komari 面板监控增强插件。Agent �
 | --- | --- | --- |
 | **Agent v1.0.6** | [![Latest Agent release](https://img.shields.io/github/v/release/guimoyun/komari-my-agent?label=Agent&sort=semver)](https://github.com/guimoyun/komari-my-agent/releases/latest) | [全部系统和架构](https://github.com/guimoyun/komari-my-agent/releases/latest) |
 | **UFI Tools 助手 v1.1-opt** | Linux 独立助手 | [下载 JS](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-agent-helper-v1.1-opt.js) · [使用说明](ufi-tools/README.md) |
-| **面板插件 v3.1.0** | [![Plugin v3.1.0](https://img.shields.io/badge/plugin-v3.1.0-blue)](https://github.com/guimoyun/komari-my-agent/tree/main/plugin/suite) | [下载插件 ZIP](plugin/suite/komari-monitor-suite-v3.1.0.zip) · [查看源码](plugin/suite/) |
+| **面板插件 v3.1.0** | [![Plugin v3.1.0](https://img.shields.io/badge/plugin-v3.1.0-blue)](https://github.com/guimoyun/komari-my-agent/tree/main/plugin/suite) | [下载插件 ZIP](https://github.com/guimoyun/komari-my-agent/releases/latest/download/komari-monitor-suite-v3.1.0.zip) · [查看源码](plugin/suite/) |
 
 Agent、UFI Tools 助手和 Komari 面板插件在同一仓库维护，并由 GitHub Actions 一起打包。Agent v1.0.6 开始包含电池与温度能力心跳；面板插件 v3.1.0 接收该心跳并独立显示电量。UFI 助手是 UFI Tools JavaScript 插件，**不是 Komari 面板插件**。Agent 版本以 GitHub Release 标签为准，标签会写入二进制并由 `--version` 显示；面板插件和 UFI 助手保留各自独立版本号。
 
 - [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
+- [Agent 能力心跳技术设计](docs/能力心跳技术设计.md)：数据结构、认证、状态规则和链路排查。
+- [交接文档](docs/交接文档.md)：当前版本、仓库导航、部署步骤和后续维护检查表。
 - [UFI Tools 助手说明](ufi-tools/README.md)：Linux 安装、更新按钮、电池显示和权限说明。
 - 已安装官方 Linux Agent？可用 [一键替换脚本](replace-agent.sh) 升级到本仓库版本，保留原服务配置并自动备份。
 - Agent 源码位于仓库根目录；二进制需自行编译。只有本仓库发布 Release 后，在线安装才可用。
