@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -69,13 +70,15 @@ func UpdateCapabilities() error {
 	if err != nil {
 		return err
 	}
-	endpoint := strings.TrimSuffix(flags.Endpoint, "/") + "/api/cpu-model/capabilities"
+	// Komari identifies Agent client tokens from the `token` query parameter.
+	// Authorization: Bearer is reserved for API keys and would make the panel
+	// classify a normal Agent token as anonymous (or as an API key).
+	endpoint := strings.TrimSuffix(flags.Endpoint, "/") + "/api/cpu-model/capabilities?token=" + url.QueryEscape(flags.Token)
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+flags.Token)
 	client := dnsresolver.GetHTTPClientWithPreference(15*time.Second, flags.PreferIPVersion)
 	resp, err := client.Do(req)
 	if err != nil {

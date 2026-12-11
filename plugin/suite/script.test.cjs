@@ -250,7 +250,7 @@ test('capability heartbeat authenticates UUID, stores battery and temperature in
     const res = {setHeader() {}, end(bodyText) {resolve({code: res.statusCode, body: JSON.parse(bodyText)});}};
     await handler({context:{principal}, body: JSON.stringify(body)}, res);
   });
-  let result = await invoke({type:'agent', uuid:'node-1'}, {
+  let result = await invoke({type:'agent', client_uuid:'node-1'}, {
     battery:{available:true,level:0,charging:true,status:'charging'}, temperature:{available:true}, agent_version:'1.1.0'
   });
   assert.equal(result.code, 200);
@@ -273,15 +273,15 @@ test('capability heartbeat clears removed hardware and rejects UUID spoofing', a
     const res = {setHeader() {}, end(bodyText) {resolve({code:res.statusCode, body:JSON.parse(bodyText)});}};
     await handler({context:{principal}, body:JSON.stringify(body)}, res);
   });
-  await invoke({type:'agent',uuid:'node-1'}, {battery:{available:true,level:55},temperature:{available:true}});
+  await invoke({type:'agent',client_uuid:'node-1'}, {battery:{available:true,level:55},temperature:{available:true}});
   vm.runInContext("lastTemp.set('node-1', {t:Date.now(), v:61})", context);
-  const removed = await invoke({type:'agent',uuid:'node-1'}, {
+  const removed = await invoke({type:'agent',client_uuid:'node-1'}, {
     uuid:'node-1', battery:{available:false,reason:'not_present'}, temperature:{available:false,reason:'not_detected'}
   });
   assert.equal(removed.code, 200);
   assert.equal(Object.keys(vm.runInContext('publicBatteryMap()', context)).length, 0);
   assert.equal(vm.runInContext("latestTempFor('node-1')", context), null);
-  const spoof = await invoke({type:'agent',uuid:'node-1'}, {uuid:'node-2',battery:{available:true,level:99},temperature:{available:false}});
+  const spoof = await invoke({type:'agent',client_uuid:'node-1'}, {uuid:'node-2',battery:{available:true,level:99},temperature:{available:false}});
   assert.equal(spoof.code, 403);
 });
 

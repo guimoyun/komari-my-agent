@@ -541,7 +541,10 @@ function saveCapabilities() {
 function principalAgentUUID(req) {
   const p = req && req.context && req.context.principal;
   if (!p) return "";
-  for (const key of ["uuid", "client_id", "clientId", "node_id", "nodeId", "subject", "id"]) {
+  // Komari's native plugin context exposes the authenticated Agent identity
+  // as `client_uuid`. Keep the older aliases for panel compatibility, but
+  // never use a body supplied UUID as the source of identity.
+  for (const key of ["client_uuid", "uuid", "client_id", "clientId", "node_id", "nodeId", "subject", "id"]) {
     if (typeof p[key] === "string" && p[key].trim()) return p[key].trim();
   }
   return "";

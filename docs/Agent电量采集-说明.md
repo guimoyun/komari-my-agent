@@ -5,8 +5,7 @@
 ## 接口
 
 ```http
-POST /api/cpu-model/capabilities
-Authorization: Bearer <Agent令牌>
+POST /api/cpu-model/capabilities?token=<Agent令牌>
 Content-Type: application/json
 ```
 
