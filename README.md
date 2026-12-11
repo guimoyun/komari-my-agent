@@ -14,6 +14,7 @@ Agent v1.0.5、UFI Tools 助手 v1.1-opt 和 Komari 面板插件 v3.1.0 在同�
 
 - [插件安装与验证](plugin/suite/说明.md)：插件包、后台入口、权限和故障排查。
 - [UFI Tools 助手说明](ufi-tools/README.md)：Linux 安装、更新按钮、电池显示和权限说明。
+- 已安装官方 Linux Agent？可用 [一键替换脚本](replace-agent.sh) 升级到本仓库版本，保留原服务配置并自动备份。
 - Agent 源码位于仓库根目录；二进制需自行编译。只有本仓库发布 Release 后，在线安装才可用。
 - [上游参数说明](readme.md) / [改造版说明](README-CUSTOM.md)。
 
@@ -77,6 +78,16 @@ Windows（管理员 PowerShell）：
 安装器会重新创建服务，**请提供原有全部启动参数**（含自定义服务名、安装目录、JSON 配置路径等）。新文件下载或复制成功前不删除现有 Agent 服务和程序。安装器不会替你迁移已有服务参数。
 
 已经运行的设备也可以只停止服务、备份并替换其实际二进制、保留原启动参数后重启；服务名和二进制路径以实际配置为准。
+
+### 一键替换官方安装的 Agent
+
+Linux 上已由 Komari 官方安装器安装 Agent 的设备，可以直接从本仓库主页运行以下命令。脚本会识别 `komari-agent.service` 的实际 `ExecStart` 路径，下载当前架构的本仓库正式版，校验 SHA256 和版本后备份并替换二进制；服务单元及其启动参数、令牌和配置不会被改写。原服务处于运行状态时才会停止并在替换后重启，原本停止的服务会继续保持停止。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/guimoyun/komari-my-agent/main/replace-agent.sh | sudo sh
+```
+
+建议首次先运行 `curl -fsSL https://raw.githubusercontent.com/guimoyun/komari-my-agent/main/replace-agent.sh -o replace-agent.sh && less replace-agent.sh` 检查脚本，再执行 `sudo sh replace-agent.sh`。替换前会在原二进制旁保存带时间戳的 `.official.*.bak` 备份；若新 Agent 无法启动会自动回滚。此命令只适用于 Linux 和默认服务名；自定义服务名可用 `sudo sh replace-agent.sh --service <服务名>`，非标准安装路径可用 `--agent-path <路径>`。也可用 `sudo sh replace-agent.sh --dry-run` 先验证下载和校验过程。
 
 ## 默认值与更新
 
