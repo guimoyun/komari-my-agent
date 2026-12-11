@@ -1,6 +1,10 @@
 package server
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -30,6 +34,7 @@ var testTargets = []struct {
 }
 
 func TestICMPPing(t *testing.T) {
+	requireNetworkTests(t)
 	timeout := 3 * time.Second
 	for _, tt := range testTargets {
 		t.Run(tt.target, func(t *testing.T) {
@@ -45,6 +50,7 @@ func TestICMPPing(t *testing.T) {
 }
 
 func TestTCPPing(t *testing.T) {
+	requireNetworkTests(t)
 	timeout := 3 * time.Second
 	for _, tt := range testTargets {
 		t.Run(tt.target, func(t *testing.T) {
@@ -60,6 +66,7 @@ func TestTCPPing(t *testing.T) {
 }
 
 func TestHTTPPing(t *testing.T) {
+	requireNetworkTests(t)
 	timeout := 3 * time.Second
 	for _, tt := range testTargets {
 		t.Run(tt.target, func(t *testing.T) {
@@ -71,5 +78,43 @@ func TestHTTPPing(t *testing.T) {
 				t.Errorf("HTTP ping %s error: %v", tt.target, err)
 			}
 		})
+	}
+}
+
+func TestTCPPingLoopback(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+
+	latency, err := tcpPing(listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatalf("tcpPing(%s): %v", listener.Addr(), err)
+	}
+	if latency < 0 {
+		t.Fatalf("tcpPing latency = %d, want non-negative", latency)
+	}
+}
+
+func TestHTTPPingLoopback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	latency, err := httpPing(server.URL, time.Second)
+	if err != nil {
+		t.Fatalf("httpPing(%s): %v", server.URL, err)
+	}
+	if latency < 0 {
+		t.Fatalf("httpPing latency = %d, want non-negative", latency)
+	}
+}
+
+func requireNetworkTests(t *testing.T) {
+	t.Helper()
+	if os.Getenv("KOMARI_TEST_NETWORK") != "1" {
+		t.Skip("需要外网，设置 KOMARI_TEST_NETWORK=1 运行")
 	}
 }
